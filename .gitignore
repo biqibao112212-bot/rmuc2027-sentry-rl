@@ -1,0 +1,15 @@
+# Python / Virtualenv / Caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Raw training outputs & large scratch logs (curated release models live in pretrained/ & docs/images/)
+checkpoints/
+artifacts/
+*.log
+*.gif
+.DS_Store

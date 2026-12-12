@@ -1,0 +1,116 @@
+"""Unit tests for Recurrent Masked PPO network, Asymmetric Critic, and trainer loop."""
+
+from pathlib import Path
+import sys
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from sentry_sim.gym_env import SentryTacticsEnv
+from sentry_sim.mission import MissionQueueController
+from sentry_sim.rl.network import RecurrentMaskedActorCritic, SentryDeployActor
+from sentry_sim.rl.ppo import PPOConfig, RecurrentMaskedPPOTrainer
+
+
+def test_actor_critic_masking_and_deploy_parity():
+    env = SentryTacticsEnv(configs_dir=ROOT / "configs", include_stance=True, seed=11)
+    obs, info = env.reset(
+        seed=11,
+        options={"no_cross_midfield_before_s": 120.0},
+    )
+
+    ac = RecurrentMaskedActorCritic(
+        obs_dim=env.obs_dim,
+        critic_dim=env.critic_dim,
+        num_nodes=env.num_nodes,
+        num_stances=env.num_stances,
+        num_intents=env.num_intents,
+        num_econ=env.num_econ,
+        hidden_dim=64,
+        include_stance=True,
+    )
+    ac.eval()
+
+    obs_t = torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0)
+    cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32).unsqueeze(0)
+    mask_t = torch.as_tensor(info["action_mask"], dtype=torch.bool).unsqueeze(0)
+    emask_t = torch.as_tensor(info["econ_mask"], dtype=torch.bool).unsqueeze(0)
+    h_a, h_c = ac.init_hidden(1, torch.device("cpu"))
+
+    # Sample 50 times -> MUST NEVER select a masked-out node or illegal econ action!
+    for _ in range(50):
+        act, logp, val, _, _ = ac.act(obs_t, cs_t, mask_t, h_a, h_c, econ_mask=emask_t, deterministic=False)
+        assert act.shape == (1, 4)
+        node_idx = int(act[0, 0].item())
+        econ_idx = int(act[0, 3].item())
+        assert bool(info["action_mask"][node_idx]) is True
+        assert bool(info["econ_mask"][econ_idx]) is True
+        assert torch.isfinite(logp).all()
+        assert torch.isfinite(val).all()
+
+    # Verify deploy wrapper exact numerical parity with 4-head Actor branch
+    deploy = SentryDeployActor(ac)
+    deploy.eval()
+    nl_d, sl_d, il_d, el_d, h_d = deploy(obs_t, mask_t.float(), emask_t.float(), h_a)
+    nl_a, sl_a, il_a, el_a, h_a2 = ac.forward_actor_step(obs_t, h_a)
+    assert torch.allclose(nl_d, ac._mask_logits(nl_a, mask_t), atol=1e-4)
+    assert torch.allclose(sl_d, sl_a, atol=1e-5)
+    assert torch.allclose(il_d, il_a, atol=1e-5)
+    assert torch.allclose(el_d, ac._mask_logits(el_a, emask_t), atol=1e-4)
+    assert torch.allclose(h_d, h_a2, atol=1e-5)
+
+
+def test_ppo_trainer_tiny_smoke(tmp_path):
+    cfg = PPOConfig(
+        total_steps=512,
+        num_envs=2,
+        rollout_steps=64,
+        seq_chunk_len=16,
+        ppo_epochs=2,
+        num_minibatches=2,
+        hidden_dim=32,
+        device="cpu",
+        log_interval_updates=2,
+        eval_interval_updates=4,
+        eval_episodes=2,
+        self_play_start_step=256,
+        self_play_min_eval_winrate=-1.0,  # Allow immediate self-play smoke test regardless of untrained winrate
+        self_play_prob=1.0,
+        self_play_save_interval_steps=256,
+        save_dir=str(tmp_path / "ckpt"),
+    )
+    trainer = RecurrentMaskedPPOTrainer(cfg, configs_dir=ROOT / "configs")
+    res = trainer.train()
+    assert "eval_winrate" in res
+    assert (tmp_path / "ckpt" / "latest.pt").exists()
+    assert (tmp_path / "ckpt" / "best.pt").exists()
+    assert len(list((tmp_path / "ckpt" / "self_play_pool").glob("snap_*.pt"))) >= 1
+
+
+def test_mission_queue_handoff_to_rl():
+    env = SentryTacticsEnv(configs_dir=ROOT / "configs", include_stance=True, force_full_match=True)
+    ac = RecurrentMaskedActorCritic(
+        obs_dim=env.obs_dim,
+        critic_dim=env.critic_dim,
+        num_nodes=env.num_nodes,
+        num_stances=env.num_stances,
+        num_intents=env.num_intents,
+        hidden_dim=32,
+        include_stance=True,
+    )
+    ctrl = MissionQueueController.from_yaml(
+        ROOT / "configs" / "missions.yaml", "small_rune_then_outpost", ac, torch.device("cpu")
+    )
+    obs, info = env.reset(seed=55)
+    ctrl.reset()
+    # Run 180s -> mission queue should cleanly execute opening tasks and hand off to RL_AUTONOMOUS
+    for _ in range(180):
+        act = ctrl.select_action(env, obs, info, deterministic=True)
+        obs, _, done, _, info = env.step(act)
+        if done:
+            break
+    assert ctrl.handoff_time_s is not None
+    assert len(ctrl.completed_log) >= 1

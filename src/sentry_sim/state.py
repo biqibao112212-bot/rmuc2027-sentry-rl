@@ -1,0 +1,221 @@
+"""Simulation state dataclasses for RMUC 2027 tactical simulator."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, FrozenSet, List, Optional, Tuple
+
+
+@dataclass
+class RobotState:
+    robot_id: str                # e.g. "red_sentry", "blue_infantry_1"
+    team: str                    # "red" or "blue"
+    slot: str                    # "heavy", "infantry_1", "infantry_2", "sentry"
+    robot_class: str             # "heavy", "infantry", "sentry"
+    chassis_config: str          # "standard", "tunnel", "leg", "hybrid"
+    capabilities: FrozenSet[str]
+
+    # Spatial state
+    x: float
+    y: float
+    z: float
+    current_node_idx: int
+    target_node_idx: int
+    edge_u_idx: Optional[int] = None
+    edge_v_idx: Optional[int] = None
+    edge_type: str = "idle"
+    edge_progress: float = 0.0   # [0, 1] along active edge
+    edge_travel_time_s: float = 0.0
+    edge_grants_buff: bool = False
+    edge_crossing_buff_type: str = "none"
+    is_moving: bool = False
+
+    # Combat & survival stats
+    max_hp: float = 250.0
+    hp: float = 250.0
+    ammo_max: float = 240.0
+    ammo: float = 240.0
+    speed_mps: float = 2.5
+    dps_robot: float = 60.0
+    dps_structure: float = 30.0
+    ammo_per_s: float = 10.0
+    attack_range_m: float = 7.5
+    vision_range_m: float = 9.5
+
+    # Status timers
+    alive: bool = True
+    weakened: bool = False       # Official RMUC: in-place respawn enters Weakened state until reaching OWN_SUPPLY!
+    finite_match_ammo: bool = False
+    respawn_timer_s: float = 0.0
+    invuln_timer_s: float = 0.0
+    weakened_invuln_elapsed_s: float = 0.0
+    buyback_speed_boost_timer_s: float = 0.0
+    buyback_count: int = 0
+    remote_heal_cooldown_s: float = 0.0
+    remote_heal_pending_s: float = 0.0
+    remote_heal_uses: int = 0
+    time_since_combat_s: float = 10.0
+    crossing_buff_timer_s: float = 0.0
+    crossing_def_bonus: float = 0.0
+    tunnel_cooling_timer_s: float = 0.0
+    highway_buff_cd_s: float = 0.0
+    stance: str = "mobile"       # "mobile" / "attack" / "defense"
+    stance_switch_cd_s: float = 0.0
+    stance_attack_used_s: float = 0.0
+    stance_defense_used_s: float = 0.0
+    fire_intent: str = "combat"  # "combat" (robots first) / "siege" (structures first) / "interact" (hold fire for rune/breach/stealth)
+
+    # Heavy robot assembly & tech core exchange state
+    assembly_remaining_s: float = 0.0
+    tech_core_progress_s: float = 0.0
+    tech_core_dmg_taken_window: float = 0.0
+
+    # Rune activation state
+    rune_attempt_progress_s: float = 0.0
+
+    # Individual randomized traits & personality archetype for non-RL bots
+    archetype: str = "tactical"  # "berserker", "tactical", "opportunist", "camper", "chaotic"
+    retreat_hp_frac: float = 0.30
+    retreat_ammo_frac: float = 0.12
+    aggression_bias: float = 0.50
+    improv_timer_s: float = 0.0
+    improv_node_idx: Optional[int] = None
+
+    # Metrics
+    damage_dealt_robots: float = 0.0
+    damage_dealt_structures: float = 0.0
+    kills: int = 0
+    deaths: int = 0
+    special_edges_used: int = 0
+    runes_activated: int = 0
+    fortress_breaches: int = 0
+    outposts_destroyed: int = 0
+
+
+@dataclass
+class TerritoryState:
+    name: str
+    home_team: str               # "red" or "blue"
+    controller: str              # "red" or "blue"
+    status: str                  # "full_control" (by home_team) or "temp_control" (by opponent)
+    capture_progress_s: float = 0.0
+    capturing_team: Optional[str] = None
+    contested: bool = False
+    buff_node_indices: Tuple[int, int] = (0, 0)
+
+
+@dataclass
+class TeamState:
+    team: str
+    base_hp: float = 5000.0
+    base_max_hp: float = 5000.0
+    base_armor_open: bool = False
+    base_force_open_timer_s: float = 0.0
+    fortress_breach_progress_s: float = 0.0
+    fortress_reserve_ammo: float = 300.0
+    outpost_hp: float = 1500.0
+    outpost_max_hp: float = 1500.0
+    outpost_alive: bool = True
+    outpost_owner: str = "red"
+    outpost_ever_destroyed: bool = False
+    outpost_buff_disabled_timer_s: float = 0.0
+    outpost_rebuild_credits: int = 0
+    outpost_rebuild_progress_s: float = 0.0
+    base_hp_loss_milestone: float = 5000.0
+
+    control_degree: float = 0.0
+    max_control_deficit: float = 0.0
+    max_base_hp_deficit: float = 0.0
+
+    # Tech Core (Heavy robot -> permanent natural gold/10s economy, with realistic per-team skill cap & speed!)
+    tech_core_level: int = 0
+    tech_core_cap_level: int = 3
+    tech_core_speed_scale: float = 1.0
+    tech_core_cooldown_s: float = 0.0
+    tech_core_income_per_10s: float = 0.0
+    tech_core_income_timer_s: float = 0.0
+    tech_core_lv4_failed: bool = False
+    tech_core_lv4_penalty_timer_s: float = 0.0
+
+    # Shared Team Gold Economy (0x0208 remaining_gold_coin)
+    gold: float = 200.0
+    gold_earned_total: float = 200.0
+    gold_spent_ammo: float = 0.0
+    gold_spent_buyback: float = 0.0
+    gold_spent_remote_heal: float = 0.0
+    next_gold_grant_idx: int = 0
+
+    # Energy Mechanism (Small/Large Rune)
+    rune_active_type: Optional[str] = None    # None, "small", "large"
+    rune_buff_timer_s: float = 0.0
+    rune_atk_mult: float = 1.0
+    rune_def_mult: float = 1.0
+    rune_skill: float = 0.65
+
+    # Dart System (max 4 darts total per match)
+    dart_profile: str = "medium"
+    dart_hit_prob: float = 0.50
+    darts_remaining: int = 4
+    dart_hits_landed: int = 0
+
+    # Radar System (Parameterized info quality & double vulnerability)
+    radar_profile: str = "medium"
+    radar_coverage: float = 0.75
+    radar_delay_s: float = 1.0
+    radar_noise_std_m: float = 0.75
+    radar_double_vuln_charges: int = 2
+    radar_double_vuln_timer_s: float = 0.0    # Active vulnerability placed ON enemy team
+    radar_double_vuln_mult: float = 1.75
+    radar_next_trigger_s: float = 70.0
+
+    # Playbook tracking
+    active_play: str = "dual_infantry_central_rush"
+    play_elapsed_s: float = 0.0
+    play_switches: int = 0
+    ally_coop_rate: float = 0.60
+
+
+@dataclass
+class EnemyBelief:
+    """Fog-of-war belief about one enemy robot (strictly from Radar + Sentry self LOS + Referee HP)."""
+    robot_id: str
+    slot: str
+    chassis_config: str
+    visible_now: bool = False
+    seen_by_radar: bool = False
+    est_x: float = 0.0
+    est_y: float = 0.0
+    prev_est_x: float = 0.0
+    prev_est_y: float = 0.0
+    est_vx: float = 0.0          # Estimated velocity from consecutive radar/LOS sightings (m/s)
+    est_vy: float = 0.0
+    dist_to_own_base: float = 24.0
+    base_closing_speed: float = 0.0  # > 0 means enemy is actively moving toward our base!
+    last_sighting_t: float = -10.0
+    est_hp_frac: float = 1.0
+    est_alive: bool = True
+    age_s: float = 99.0
+    confidence: float = 0.0
+
+
+@dataclass
+class ActiveCombatLine:
+    attacker_id: str
+    target_id: str
+    ax: float
+    ay: float
+    tx: float
+    ty: float
+    kind: str = "gunfire"        # "gunfire", "siege", "dart"
+
+
+@dataclass
+class MatchSnapshot:
+    """Lightweight frame recorded for 2D visualization and post-match analytics."""
+    t: float
+    robots: List[dict]
+    teams: Dict[str, dict]
+    territories: Dict[str, dict]
+    combat_lines: List[dict]
+    events: List[str]
+    rune_window: Optional[str]

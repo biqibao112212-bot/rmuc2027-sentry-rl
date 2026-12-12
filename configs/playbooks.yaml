@@ -1,0 +1,107 @@
+# Squad Playbook Library (战术板配置)
+# Includes: Dual-car synchronized push, Flank via doghole/leg jumps, Heavy Tech Core
+# exchange + escort, Energy Rune activation push, Siege, Fortress Turtle, Endgame All-in.
+
+plays:
+  dual_infantry_central_rush:
+    label: "双步兵同步抢中央高地"
+    weight: 1.4
+    sync_group:
+      members: ["infantry_1", "infantry_2"]
+      staging_node: "OWN_HIGHWAY_MID"
+      max_wait_s: 8.0
+    assignments:
+      heavy: {role: "tech_core_or_siege", target: "OWN_CENTRAL_EDGE", fallback: "OWN_ASSEMBLY"}
+      infantry_1: {role: "push", target: "ENEMY_CENTRAL_BUFF"}
+      infantry_2: {role: "escort", leader: "infantry_1", target: "OWN_CENTRAL_BUFF"}
+      sentry: {role: "contest_territory", target: "OWN_CENTRAL_BUFF"}
+
+  dual_outpost_blitz:
+    label: "双车同步强冲敌方前哨阵地"
+    weight: 1.2
+    sync_group:
+      members: ["infantry_1", "infantry_2"]
+      staging_node: "OWN_CENTRAL_SLOPE"
+      max_wait_s: 9.0
+    assignments:
+      heavy: {role: "siege", target: "ENEMY_OUTPOST", vantage: "OWN_CENTRAL_SLOPE"}
+      infantry_1: {role: "push", target: "ENEMY_OUTPOST"}
+      infantry_2: {role: "escort", leader: "infantry_1", target: "ENEMY_OUTPOST"}
+      sentry: {role: "hold", target: "OWN_OUTPOST"}
+
+  split_flank_and_pin:
+    label: "正面架枪 + 狗洞/腿车绕后偷重装/前哨"
+    weight: 1.25
+    assignments:
+      heavy: {role: "hold", target: "OWN_HIGHWAY_MID"}
+      infantry_1: {role: "contest_territory", target: "OWN_CENTRAL_BUFF"}
+      infantry_2: {role: "flank", target: "ENEMY_ASSEMBLY", via: "ENEMY_RING_HIGHLAND"}
+      sentry: {role: "push", target: "ENEMY_CENTRAL_BUFF"}
+
+  tech_core_economy_boom:
+    label: "重装兑换科技核心 + 步兵护航运营"
+    weight: 1.15
+    assignments:
+      heavy: {role: "tech_core", target: "OWN_ASSEMBLY"}
+      infantry_1: {role: "hold", target: "OWN_RING_HIGHLAND"}
+      infantry_2: {role: "contest_territory", target: "OWN_CENTRAL_BUFF"}
+      sentry: {role: "hold", target: "OWN_OUTPOST"}
+
+  rune_activation_timing:
+    label: "能量机关激活 + 趁势一波压进"
+    weight: 1.1
+    assignments:
+      heavy: {role: "siege_or_hold", target: "OWN_HIGHWAY_MID", fallback: "OWN_ASSEMBLY"}
+      infantry_1: {role: "activate_rune", target: "OWN_RUNE_ZONE", fallback: "OWN_CENTRAL_BUFF"}
+      infantry_2: {role: "hold", target: "OWN_TUNNEL"}
+      sentry: {role: "contest_territory", target: "ENEMY_CENTRAL_BUFF"}
+
+  heavy_siege_base_push:
+    label: "重装推进强拆前哨与基地"
+    weight: 1.0
+    sync_group:
+      members: ["heavy", "infantry_1"]
+      staging_node: "OWN_CENTRAL_EDGE"
+      max_wait_s: 10.0
+    assignments:
+      heavy: {role: "siege", target: "ENEMY_BASE", vantage: "ENEMY_HIGHWAY_MID"}
+      infantry_1: {role: "escort", leader: "heavy", target: "ENEMY_HIGHWAY_MID"}
+      infantry_2: {role: "flank", target: "ENEMY_CENTRAL_BUFF", via: "OWN_TUNNEL"}
+      sentry: {role: "contest_territory", target: "ENEMY_OUTPOST"}
+
+  fortress_turtle_counter:
+    label: "龟缩守家 + 堡垒防御反击"
+    weight: 0.9
+    assignments:
+      heavy: {role: "tech_core_or_hold", target: "OWN_HIGHWAY_BACK", fallback: "OWN_ASSEMBLY"}
+      infantry_1: {role: "hold", target: "OWN_OUTPOST"}
+      infantry_2: {role: "harass", target: "OWN_CENTRAL_BUFF"}
+      sentry: {role: "hold", target: "OWN_BASE"}
+
+  all_in_endgame_push:
+    label: "残局全军压上决胜"
+    weight: 0.65
+    assignments:
+      heavy: {role: "siege", target: "ENEMY_BASE", vantage: "ENEMY_HIGHWAY_BACK"}
+      infantry_1: {role: "push", target: "ENEMY_BASE"}
+      infantry_2: {role: "push", target: "ENEMY_CENTRAL_BUFF"}
+      sentry: {role: "push", target: "ENEMY_OUTPOST"}
+
+# Pre-defined tactical preference presets for the Sentry RL Agent (赛前大方向权重 w)
+# w = [aggression, survival, territory, defense, flank_disrupt]
+tactical_presets:
+  balanced:
+    label: "均衡控场"
+    weights: [0.35, 0.35, 0.55, 0.45, 0.25]
+  aggressive_central:
+    label: "激进抢中压制"
+    weights: [0.85, 0.20, 0.85, 0.20, 0.50]
+  defend_base:
+    label: "死守前哨与基地"
+    weights: [0.20, 0.60, 0.40, 0.95, 0.10]
+  guerrilla_disrupt:
+    label: "狗洞绕后打断重装/打符"
+    weights: [0.50, 0.75, 0.45, 0.25, 0.95]
+  endgame_all_in:
+    label: "决胜期搏命抢控制度"
+    weights: [0.95, 0.05, 1.00, 0.30, 0.60]

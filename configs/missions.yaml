@@ -1,0 +1,27 @@
+# Pre-Match Hard Mission Queues (赛前硬性指令链 -> 无缝移交 RL 自由发挥)
+# Zero retraining needed: change the pre-match plan here before any match!
+
+missions:
+  pure_rl:
+    label: "全自动 RL 决策"
+    steps:
+      - {task: RL_AUTONOMOUS}
+
+  small_rune_then_outpost:
+    label: "开局控中待符 -> 开小能量机关 -> 钻狗洞推敌方前哨站 -> RL 自由发挥"
+    steps:
+      - {task: ACTIVATE_SMALL_RUNE, wait_node: OWN_CENTRAL_BUFF, timeout_s: 100.0, abort_hp_frac: 0.25}
+      - {task: DESTROY_ENEMY_OUTPOST, timeout_s: 75.0, abort_hp_frac: 0.28}
+      - {task: RL_AUTONOMOUS}
+
+  opening_outpost_blitz:
+    label: "开局直扑强拆敌方前哨站 -> RL 自由发挥"
+    steps:
+      - {task: DESTROY_ENEMY_OUTPOST, timeout_s: 70.0, abort_hp_frac: 0.25}
+      - {task: RL_AUTONOMOUS}
+
+  fortress_breach_opening:
+    label: "开局狗洞偷敌方堡垒开基地护甲 -> RL 自由发挥"
+    steps:
+      - {task: BREACH_ENEMY_FORTRESS, timeout_s: 60.0, abort_hp_frac: 0.25}
+      - {task: RL_AUTONOMOUS}

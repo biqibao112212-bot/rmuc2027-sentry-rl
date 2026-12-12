@@ -1,0 +1,289 @@
+# RMUC 2027 Official 28m x 15m Center-Symmetric Tactical Arena Graph (v5.2 — Pure 2027, NO Fly-Ramp)
+# Coordinate system: x in [0, 28], y in [0, 15], exact 180-deg symmetry around (14.0, 7.5).
+# Red side: left (x < 14), Blue side: right (x > 14).
+#
+# Pure RMUC 2027 Terrain Elements & Crossing Buffs:
+#   - NO Fly-Ramp (removed in 2027 season!)
+#   - 4 Half-Field Tunnels (2 per half, NO fake cross-midfield tunnel):
+#       1) Highway Tunnel (R_TUNNEL_WEST <-> R_CENTRAL_SLOPE, mirrored Blue)
+#       2) Ring/Outpost Flank Tunnel (R_RING_HIGHLAND <-> R_OUTPOST, mirrored Blue)
+#       RMUC 2027 Tunnel Crossing Buff: 50% def (10s) + 1.5x cooling (120s)
+#       RMUC 2027 Vault-Tunnel Crossing Buff: 50% def (10s)
+#   - Strict Single Wheeled Ramps + 2-Tier Step Cliffs (DROP_STEP2 / JUMP_HIGHLAND):
+#       Trapezoid Highland, Ring Highland, and Central Highland each have ONE wheeled ramp;
+#       cliff edges are strictly 2-tier steps (leg/hybrid only).
+#       Highland Crossing Buff (low->high): 25% def (30s)
+#       Highway Crossing Buff (drop_step2): 25% def (5s, 15s CD)
+#   - Official Midfield Sideline Tech Core Assembly Zones (R_ASSEMBLY / B_ASSEMBLY) beneath Energy Mechanisms
+#   - Official Mid-South Frontline Outposts (R_OUTPOST / B_OUTPOST) + 2.2m Central Rune Core Blocker
+
+arena:
+  width_m: 28.0
+  height_m: 15.0
+  symmetry_center: [14.0, 7.5]
+
+# 26 tactical waypoints (13 Red + 13 exact 180-deg symmetric Blue — pure RMUC 2027, no fly-ramp)
+nodes:
+  # --- RED HALF (Left) ---
+  - id: R_SUPPLY
+    team: red
+    x: 1.6
+    y: 12.8
+    z: 0.0
+    tags: ["supply", "spawn"]
+  - id: R_BASE
+    team: red
+    x: 2.2
+    y: 7.5
+    z: 0.0
+    tags: ["base", "fortress"]
+  - id: R_TRAPEZOID
+    team: red
+    x: 5.8
+    y: 12.2
+    z: 0.6
+    tags: ["highland", "trapezoid", "cover"]
+  - id: R_HIGHWAY_BACK
+    team: red
+    x: 6.0
+    y: 7.5
+    z: 0.0
+    tags: ["highway", "choke"]
+  - id: R_RING_HIGHLAND
+    team: red
+    x: 6.6
+    y: 3.0
+    z: 0.6
+    tags: ["highland", "ring", "cover"]
+  - id: R_RUNE_ZONE
+    team: red
+    x: 8.4
+    y: 9.6
+    z: 0.0
+    tags: ["rune_activation", "flank"]
+  - id: R_TUNNEL_WEST
+    team: red
+    x: 9.2
+    y: 11.6
+    z: 0.0
+    tags: ["tunnel_entry", "flank"]
+  - id: R_HIGHWAY_MID
+    team: red
+    x: 10.2
+    y: 7.5
+    z: 0.0
+    tags: ["highway", "staging"]
+  - id: R_OUTPOST
+    team: red
+    x: 10.6
+    y: 3.8
+    z: 0.0
+    tags: ["outpost", "outpost_buff_red"]
+  - id: R_CENTRAL_SLOPE
+    team: red
+    x: 12.0
+    y: 10.8
+    z: 0.2
+    tags: ["slope", "tunnel_exit", "flank"]
+  - id: R_CENTRAL_EDGE
+    team: red
+    x: 12.0
+    y: 5.2
+    z: 0.0
+    tags: ["jump_pad", "staging"]
+  - id: R_CENTRAL_BUFF
+    team: red
+    x: 13.1
+    y: 8.0
+    z: 0.8
+    tags: ["central_highland", "highland", "central_buff_red"]
+  - id: R_ASSEMBLY
+    team: red
+    x: 13.2
+    y: 13.4
+    z: 0.0
+    tags: ["assembly", "tech_core", "midfield_sideline"]
+
+  # --- BLUE HALF (Right, exact 180-deg reflection: x' = 28 - x, y' = 15 - y) ---
+  - id: B_SUPPLY
+    team: blue
+    x: 26.4
+    y: 2.2
+    z: 0.0
+    tags: ["supply", "spawn"]
+  - id: B_BASE
+    team: blue
+    x: 25.8
+    y: 7.5
+    z: 0.0
+    tags: ["base", "fortress"]
+  - id: B_TRAPEZOID
+    team: blue
+    x: 22.2
+    y: 2.8
+    z: 0.6
+    tags: ["highland", "trapezoid", "cover"]
+  - id: B_HIGHWAY_BACK
+    team: blue
+    x: 22.0
+    y: 7.5
+    z: 0.0
+    tags: ["highway", "choke"]
+  - id: B_RING_HIGHLAND
+    team: blue
+    x: 21.4
+    y: 12.0
+    z: 0.6
+    tags: ["highland", "ring", "cover"]
+  - id: B_RUNE_ZONE
+    team: blue
+    x: 19.6
+    y: 5.4
+    z: 0.0
+    tags: ["rune_activation", "flank"]
+  - id: B_TUNNEL_EAST
+    team: blue
+    x: 18.8
+    y: 3.4
+    z: 0.0
+    tags: ["tunnel_entry", "flank"]
+  - id: B_HIGHWAY_MID
+    team: blue
+    x: 17.8
+    y: 7.5
+    z: 0.0
+    tags: ["highway", "staging"]
+  - id: B_OUTPOST
+    team: blue
+    x: 17.4
+    y: 11.2
+    z: 0.0
+    tags: ["outpost", "outpost_buff_blue"]
+  - id: B_CENTRAL_SLOPE
+    team: blue
+    x: 16.0
+    y: 4.2
+    z: 0.2
+    tags: ["slope", "tunnel_exit", "flank"]
+  - id: B_CENTRAL_EDGE
+    team: blue
+    x: 16.0
+    y: 9.8
+    z: 0.0
+    tags: ["jump_pad", "staging"]
+  - id: B_CENTRAL_BUFF
+    team: blue
+    x: 14.9
+    y: 7.0
+    z: 0.8
+    tags: ["central_highland", "highland", "central_buff_blue"]
+  - id: B_ASSEMBLY
+    team: blue
+    x: 14.8
+    y: 1.6
+    z: 0.0
+    tags: ["assembly", "tech_core", "midfield_sideline"]
+
+territories:
+  red_outpost_territory:
+    owner_init: red
+    buff_nodes: ["R_OUTPOST", "R_CENTRAL_BUFF"]
+  blue_outpost_territory:
+    owner_init: blue
+    buff_nodes: ["B_OUTPOST", "B_CENTRAL_BUFF"]
+
+edges:
+  # --- RED STANDARD ROADS & SINGLE WHEELED RAMPS (NO FLY-RAMP) ---
+  - {u: R_SUPPLY, v: R_BASE, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: R_SUPPLY, v: R_TRAPEZOID, type: normal, bidir: true, speed_factor: 0.85}           # Sole rear wheeled ramp onto Trapezoid
+  - {u: R_BASE, v: R_HIGHWAY_BACK, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: R_BASE, v: R_RING_HIGHLAND, type: normal, bidir: true, speed_factor: 0.85}        # Sole rear wheeled ramp onto Ring Highland
+  - {u: R_HIGHWAY_BACK, v: R_RING_HIGHLAND, type: normal, bidir: true, speed_factor: 0.85}
+  - {u: R_HIGHWAY_BACK, v: R_RUNE_ZONE, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: R_HIGHWAY_BACK, v: R_HIGHWAY_MID, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: R_RUNE_ZONE, v: R_TUNNEL_WEST, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: R_RUNE_ZONE, v: R_HIGHWAY_MID, type: normal, bidir: true, speed_factor: 0.95}
+  - {u: R_HIGHWAY_MID, v: R_OUTPOST, type: normal, bidir: true, speed_factor: 1.0}        # Direct highway <-> outpost triangle
+  - {u: R_HIGHWAY_MID, v: R_CENTRAL_EDGE, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: R_HIGHWAY_MID, v: R_CENTRAL_SLOPE, type: normal, bidir: true, speed_factor: 0.95}
+  - {u: R_OUTPOST, v: R_CENTRAL_EDGE, type: normal, bidir: true, speed_factor: 1.0}
+  # Midfield Sideline Tech Core Assembly connections
+  - {u: R_TUNNEL_WEST, v: R_ASSEMBLY, type: normal, bidir: true, speed_factor: 0.95}
+  - {u: R_CENTRAL_SLOPE, v: R_ASSEMBLY, type: normal, bidir: true, speed_factor: 0.95}
+  # Sole wheeled ramp onto Red Central Highland (low->high grants Highland Crossing Buff: 25% def 30s)
+  - {u: R_CENTRAL_SLOPE, v: R_CENTRAL_BUFF, type: normal, bidir: false, speed_factor: 0.80, crossing_buff: highland}
+  - {u: R_CENTRAL_BUFF, v: R_CENTRAL_SLOPE, type: normal, bidir: false, speed_factor: 0.92}
+
+  # --- BLUE STANDARD ROADS & SINGLE WHEELED RAMPS (exact symmetric mirror) ---
+  - {u: B_SUPPLY, v: B_BASE, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: B_SUPPLY, v: B_TRAPEZOID, type: normal, bidir: true, speed_factor: 0.85}
+  - {u: B_BASE, v: B_HIGHWAY_BACK, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: B_BASE, v: B_RING_HIGHLAND, type: normal, bidir: true, speed_factor: 0.85}
+  - {u: B_HIGHWAY_BACK, v: B_RING_HIGHLAND, type: normal, bidir: true, speed_factor: 0.85}
+  - {u: B_HIGHWAY_BACK, v: B_RUNE_ZONE, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: B_HIGHWAY_BACK, v: B_HIGHWAY_MID, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: B_RUNE_ZONE, v: B_TUNNEL_EAST, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: B_RUNE_ZONE, v: B_HIGHWAY_MID, type: normal, bidir: true, speed_factor: 0.95}
+  - {u: B_HIGHWAY_MID, v: B_OUTPOST, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: B_HIGHWAY_MID, v: B_CENTRAL_EDGE, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: B_HIGHWAY_MID, v: B_CENTRAL_SLOPE, type: normal, bidir: true, speed_factor: 0.95}
+  - {u: B_OUTPOST, v: B_CENTRAL_EDGE, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: B_TUNNEL_EAST, v: B_ASSEMBLY, type: normal, bidir: true, speed_factor: 0.95}
+  - {u: B_CENTRAL_SLOPE, v: B_ASSEMBLY, type: normal, bidir: true, speed_factor: 0.95}
+  - {u: B_CENTRAL_SLOPE, v: B_CENTRAL_BUFF, type: normal, bidir: false, speed_factor: 0.80, crossing_buff: highland}
+  - {u: B_CENTRAL_BUFF, v: B_CENTRAL_SLOPE, type: normal, bidir: false, speed_factor: 0.92}
+
+  # --- CROSS-MIDFIELD STANDARD CONNECTIONS (symmetric) ---
+  - {u: R_CENTRAL_BUFF, v: B_CENTRAL_BUFF, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: R_CENTRAL_SLOPE, v: B_CENTRAL_EDGE, type: normal, bidir: true, speed_factor: 1.0}
+  - {u: R_CENTRAL_EDGE, v: B_CENTRAL_SLOPE, type: normal, bidir: true, speed_factor: 1.0}
+  # Sideline flanking paths past Tech Core Assembly toward enemy Outpost flank
+  - {u: R_ASSEMBLY, v: B_OUTPOST, type: normal, bidir: true, speed_factor: 0.95}
+  - {u: B_ASSEMBLY, v: R_OUTPOST, type: normal, bidir: true, speed_factor: 0.95}
+
+  # --- 4 OFFICIAL HALF-FIELD TUNNELS (2 per half, CRAWL_TUNNEL -> 50% def 10s + 1.5x cooling 120s!) ---
+  - {u: R_TUNNEL_WEST, v: R_CENTRAL_SLOPE, type: tunnel, required_caps: ["CRAWL_TUNNEL"], bidir: true, speed_factor: 0.94, grants_crossing_buff: true, crossing_buff: tunnel}
+  - {u: R_RING_HIGHLAND, v: R_OUTPOST, type: tunnel, required_caps: ["CRAWL_TUNNEL"], bidir: true, speed_factor: 0.92, grants_crossing_buff: true, crossing_buff: tunnel}
+  - {u: B_TUNNEL_EAST, v: B_CENTRAL_SLOPE, type: tunnel, required_caps: ["CRAWL_TUNNEL"], bidir: true, speed_factor: 0.94, grants_crossing_buff: true, crossing_buff: tunnel}
+  - {u: B_RING_HIGHLAND, v: B_OUTPOST, type: tunnel, required_caps: ["CRAWL_TUNNEL"], bidir: true, speed_factor: 0.92, grants_crossing_buff: true, crossing_buff: tunnel}
+
+  # --- VAULT OVER HIGHWAY TUNNEL (VAULT_TUNNEL - Leg / Hybrid -> RMUC 2027 50% def 10s!) ---
+  - {u: R_TUNNEL_WEST, v: R_CENTRAL_SLOPE, type: vault_tunnel, required_caps: ["VAULT_TUNNEL"], bidir: true, speed_factor: 1.12, penalty_s: 0.35, grants_crossing_buff: true, crossing_buff: vault_tunnel}
+  - {u: B_TUNNEL_EAST, v: B_CENTRAL_SLOPE, type: vault_tunnel, required_caps: ["VAULT_TUNNEL"], bidir: true, speed_factor: 1.12, penalty_s: 0.35, grants_crossing_buff: true, crossing_buff: vault_tunnel}
+
+  # --- 2-TIER STEP CLIFFS: ONE-WAY DROP DOWN (DROP_STEP2 - Leg / Hybrid) ---
+  - {u: R_TRAPEZOID, v: R_HIGHWAY_MID, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: R_TRAPEZOID, v: R_RUNE_ZONE, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: R_TRAPEZOID, v: R_TUNNEL_WEST, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: R_RING_HIGHLAND, v: R_CENTRAL_EDGE, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: R_CENTRAL_BUFF, v: R_CENTRAL_EDGE, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: B_TRAPEZOID, v: B_HIGHWAY_MID, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: B_TRAPEZOID, v: B_RUNE_ZONE, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: B_TRAPEZOID, v: B_TUNNEL_EAST, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: B_RING_HIGHLAND, v: B_CENTRAL_EDGE, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+  - {u: B_CENTRAL_BUFF, v: B_CENTRAL_EDGE, type: drop_step2, required_caps: ["DROP_STEP2"], bidir: false, speed_factor: 1.15, penalty_s: 0.3, grants_crossing_buff: true, crossing_buff: highway}
+
+  # --- JUMP UP 2-TIER STEPS ONTO HIGHLANDS (JUMP_HIGHLAND - ONE-WAY Low -> High -> Highland Buff 25% def 30s!) ---
+  - {u: R_RUNE_ZONE, v: R_TRAPEZOID, type: jump_highland, required_caps: ["JUMP_HIGHLAND"], bidir: false, speed_factor: 0.90, penalty_s: 0.70, grants_crossing_buff: true, crossing_buff: highland}
+  - {u: B_RUNE_ZONE, v: B_TRAPEZOID, type: jump_highland, required_caps: ["JUMP_HIGHLAND"], bidir: false, speed_factor: 0.90, penalty_s: 0.70, grants_crossing_buff: true, crossing_buff: highland}
+  - {u: R_CENTRAL_EDGE, v: R_CENTRAL_BUFF, type: jump_highland, required_caps: ["JUMP_HIGHLAND"], bidir: false, speed_factor: 0.90, penalty_s: 0.75, grants_crossing_buff: true, crossing_buff: highland}
+  - {u: B_CENTRAL_EDGE, v: B_CENTRAL_BUFF, type: jump_highland, required_caps: ["JUMP_HIGHLAND"], bidir: false, speed_factor: 0.90, penalty_s: 0.75, grants_crossing_buff: true, crossing_buff: highland}
+  - {u: R_CENTRAL_EDGE, v: B_CENTRAL_BUFF, type: jump_highland, required_caps: ["JUMP_HIGHLAND"], bidir: false, speed_factor: 0.85, penalty_s: 0.95, grants_crossing_buff: true, crossing_buff: highland}
+  - {u: B_CENTRAL_EDGE, v: R_CENTRAL_BUFF, type: jump_highland, required_caps: ["JUMP_HIGHLAND"], bidir: false, speed_factor: 0.85, penalty_s: 0.95, grants_crossing_buff: true, crossing_buff: highland}
+
+# 2D Line-of-Sight Obstacles (180-deg symmetric around (14.0, 7.5))
+obstacles:
+  - {name: red_fortress_top, x1: 3.6, y1: 8.8, x2: 4.6, y2: 10.6, height_m: 1.2}
+  - {name: red_fortress_bot, x1: 3.6, y1: 4.4, x2: 4.6, y2: 6.2, height_m: 1.2}
+  - {name: red_tunnel_wall, x1: 9.4, y1: 9.9, x2: 11.4, y2: 10.7, height_m: 1.3}
+  - {name: red_outpost_wall, x1: 9.0, y1: 4.7, x2: 10.6, y2: 5.4, height_m: 1.1}
+  - {name: red_assembly_cover, x1: 14.3, y1: 11.8, x2: 15.1, y2: 13.3, height_m: 1.4}
+  # Official Central Highland core energy-mechanism blocker (tall pedestal under central rune)
+  - {name: central_rune_blocker, x1: 13.55, y1: 6.75, x2: 14.45, y2: 8.25, height_m: 2.2}
+  - {name: central_pillar_n, x1: 13.5, y1: 9.1, x2: 14.5, y2: 10.2, height_m: 1.5}
+  - {name: central_pillar_s, x1: 13.5, y1: 4.8, x2: 14.5, y2: 5.9, height_m: 1.5}
+  - {name: blue_fortress_bot, x1: 23.4, y1: 4.4, x2: 24.4, y2: 6.2, height_m: 1.2}
+  - {name: blue_fortress_top, x1: 23.4, y1: 8.8, x2: 24.4, y2: 10.6, height_m: 1.2}
+  - {name: blue_tunnel_wall, x1: 16.6, y1: 4.3, x2: 18.6, y2: 5.1, height_m: 1.3}
+  - {name: blue_outpost_wall, x1: 17.4, y1: 9.6, x2: 19.0, y2: 10.3, height_m: 1.1}
+  - {name: blue_assembly_cover, x1: 12.9, y1: 1.7, x2: 13.7, y2: 3.2, height_m: 1.4}

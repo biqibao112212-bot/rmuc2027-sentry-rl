@@ -1,0 +1,130 @@
+# Recurrent Masked PPO Training Presets for RMUC 2027 Sentry
+
+presets:
+  # Fast sanity check (~20-30s on 8 cores)
+  smoke:
+    total_steps: 40960
+    num_envs: 8
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.025
+    ent_coef_end: 0.010
+    lr_start: 3.0e-4
+    lr_end: 1.0e-4
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 5
+    eval_interval_updates: 20
+    eval_episodes: 10
+    save_dir: "checkpoints/smoke"
+
+  # Stage 1: Fast baseline policy learning (~1.5M steps, ~3-5 min on 16 cores + GPU)
+  stage1_fast:
+    total_steps: 1500000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.030
+    ent_coef_end: 0.006
+    lr_start: 3.0e-4
+    lr_end: 3.0e-5
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    save_dir: "checkpoints/stage1_fast"
+
+  # v4.1: Official Economy + Outpost Supply + Weakened Safety Mask + Tuned 4-Head Self-Play
+  v4_economy_selfplay:
+    total_steps: 2000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.012
+    ent_coef_end: 0.002
+    lr_start: 4.0e-4
+    lr_end: 4.0e-5
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 600000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 200000
+    self_play_pool_max: 8
+    save_dir: "checkpoints/v5_3_pure_rmuc2027"
+
+  # Stage 2: Full high-precision tactical model with Live Self-Play League (2.0M steps)
+  v3_selfplay:
+    total_steps: 2000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.030
+    ent_coef_end: 0.006
+    lr_start: 3.0e-4
+    lr_end: 3.0e-5
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 600000
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 200000
+    self_play_pool_max: 8
+    save_dir: "checkpoints/v3_selfplay"
+
+  stage2_full:
+    total_steps: 5000000
+    num_envs: 16
+    rollout_steps: 192
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 6
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.18
+    vf_coef: 0.50
+    ent_coef_start: 0.025
+    ent_coef_end: 0.004
+    lr_start: 2.5e-4
+    lr_end: 2.0e-5
+    hidden_dim: 192
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 30
+    save_dir: "checkpoints/stage2_full"

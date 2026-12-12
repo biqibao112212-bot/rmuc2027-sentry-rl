@@ -1,0 +1,541 @@
+"""Gymnasium RL Environment wrapper (v4: Official RMUC 2027 Economy 0x0208/0x0120,
+In-Place Weakened Respawn, Outpost Frontline Supply, 500-Round Sentry Cap,
+Central Rune Blocker, 4-Head Masked Actions, Compatible with Hard Mission Queues)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, Iterable, Optional, Tuple
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from sentry_sim.engine import RMUC2027Engine, ScenarioConfig
+
+CAP_ORDER = ("CRAWL_TUNNEL", "DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL")
+STANCES = ("mobile", "attack", "defense")
+FIRE_INTENTS = ("combat", "siege", "interact")
+ECON_CMDS = ("hold_gold", "buyback", "remote_heal")
+
+
+class SentryTacticsEnv(gym.Env):
+    """RMUC 2027 Sentry RL Environment (v4).
+
+    Factorized 4-Head Action Space (when include_stance=True):
+      0. target_node (0..25) : Masked by human commander hard constraints
+      1. stance      (0..2)  : mobile / attack / defense
+      2. fire_intent (0..2)  : combat / siege / interact
+      3. econ_cmd    (0..2)  : hold_gold / 0x0120 buyback / 0x0120 remote_heal (Masked by legality!)
+    """
+
+    metadata = {"render_modes": ["rgb_array"]}
+
+    def __init__(
+        self,
+        configs_dir: str | Path | None = None,
+        agent_team: str = "red",
+        include_stance: bool = True,
+        force_full_match: bool = False,
+        augment_human_directives: bool = False,
+        seed: Optional[int] = None,
+    ) -> None:
+        super().__init__()
+        if configs_dir is None:
+            configs_dir = Path(__file__).resolve().parents[2] / "configs"
+        configs_dir = Path(configs_dir)
+
+        self.engine = RMUC2027Engine(
+            rules_path=configs_dir / "rules_rmuc2027.yaml",
+            map_path=configs_dir / "map_rmuc2027.yaml",
+            playbooks_path=configs_dir / "playbooks.yaml",
+            agent_team=agent_team,
+            seed=seed,
+        )
+        self.agent_team = agent_team
+        self.enemy_team = "blue" if agent_team == "red" else "red"
+        self.include_stance = include_stance
+        self.force_full_match = force_full_match
+        self.augment_human_directives = augment_human_directives
+
+        self.num_nodes = self.engine.graph.num_nodes
+        self.num_stances = len(STANCES)
+        self.num_intents = len(FIRE_INTENTS)
+        self.num_econ = len(ECON_CMDS)
+        if include_stance:
+            self.action_space = spaces.MultiDiscrete(
+                [self.num_nodes, self.num_stances, self.num_intents, self.num_econ]
+            )
+        else:
+            self.action_space = spaces.Discrete(self.num_nodes)
+
+        # Actor POMDP observation layout (164 dims — strictly RoboMaster referee + radar + self LOS):
+        #   24 global referee, rune, fortress breach, & macro advantage indicators
+        # + 7  radar quality, double-vuln, & dart counts (max 4 darts/team)
+        # + 9  0x0208 team gold economy, Tech Core natural income, fortress reserve ammo, buyback/respawn
+        # + 6  territory states (2 x 3)
+        # + 24 own sentry state (weakened, finite ammo/500, stance CD/decay, OOC, fortress active, 4x respawn)
+        # + 30 friendly teammates (3 x 10, from Referee 0x020B + 0x0003)
+        # + 64 enemy POMDP beliefs (4 x 16: pos, vel, base dist/closing speed, conf, age, HP, caps)
+        # = 164 float32 features
+        self.obs_dim = 24 + 7 + 9 + 6 + 24 + 30 + 64
+        self.observation_space = spaces.Box(
+            low=-2.5, high=2.5, shape=(self.obs_dim,), dtype=np.float32
+        )
+
+        self._play_names = list(self.engine.playbooks_cfg["plays"].keys())
+        self.priv_dim = 28 + 2 * (len(self._play_names) + 1)
+        self.critic_dim = self.obs_dim + self.priv_dim
+
+        self.forbidden_node_indices: set[int] = set()
+        self.no_cross_midfield_before_s: float = 0.0
+        self._steps_since_target_change: int = 0
+        self._last_node_action: int = -1
+        self._enemy_sentry_override_fn = None
+
+    def set_enemy_sentry_policy(self, policy_fn) -> None:
+        self._enemy_sentry_override_fn = policy_fn
+
+    def set_hard_constraints(
+        self,
+        forbidden_nodes: Optional[Iterable[str]] = None,
+        no_cross_midfield_before_s: float = 0.0,
+    ) -> None:
+        if forbidden_nodes is not None:
+            self.forbidden_node_indices = {
+                self.engine.graph.resolve_anchor(self.agent_team, n) for n in forbidden_nodes
+            }
+        else:
+            self.forbidden_node_indices = set()
+        self.no_cross_midfield_before_s = float(no_cross_midfield_before_s)
+
+    def get_action_mask(self) -> np.ndarray:
+        # Official RMUC safety layer: while Weakened (gun locked & capture disabled),
+        # only OWN_SUPPLY is productive so RL never wastes episodes wandering gun-locked.
+        sentry = self.engine.robots[f"{self.agent_team}_sentry"]
+        if sentry.alive and sentry.weakened:
+            node_mask = np.zeros(self.num_nodes, dtype=bool)
+            node_mask[self.engine.graph.resolve_anchor(self.agent_team, "OWN_SUPPLY")] = True
+            return node_mask
+
+        node_mask = np.ones(self.num_nodes, dtype=bool)
+        for idx in self.forbidden_node_indices:
+            node_mask[idx] = False
+
+        if self.engine.t < self.no_cross_midfield_before_s:
+            mid_x = self.engine.graph.symmetry_center[0]
+            for n in self.engine.graph.nodes:
+                across = (n.x > mid_x + 0.5) if self.agent_team == "red" else (n.x < mid_x - 0.5)
+                if across:
+                    node_mask[n.idx] = False
+
+        if not np.any(node_mask):
+            node_mask[self.engine.graph.resolve_anchor(self.agent_team, "OWN_BASE")] = True
+        return node_mask
+
+    def get_econ_mask(self) -> np.ndarray:
+        """Boolean mask (3,) for 0x0120 economy commands: [hold_gold, buyback, remote_heal]."""
+        s = self.engine.robots[f"{self.agent_team}_sentry"]
+        return np.array(
+            [True, self.engine.can_buyback(s), self.engine.can_remote_heal(s)],
+            dtype=bool,
+        )
+
+    def reset(
+        self,
+        *,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[np.ndarray, Dict[str, Any]]:
+        super().reset(seed=seed)
+        options = options or {}
+
+        scenario: Optional[ScenarioConfig] = options.get("scenario")
+        record_replay: bool = bool(options.get("record_replay", False))
+        force_full = bool(options.get("force_full_match", self.force_full_match))
+
+        self.engine.reset(
+            seed=seed,
+            scenario=scenario,
+            force_full_match=force_full,
+            record_replay=record_replay,
+        )
+        self._steps_since_target_change = 0
+        self._last_node_action = self.engine.robots[f"{self.agent_team}_sentry"].current_node_idx
+        self.forbidden_node_indices = set()
+        self.no_cross_midfield_before_s = 0.0
+
+        if "forbidden_nodes" in options or "no_cross_midfield_before_s" in options:
+            self.set_hard_constraints(
+                forbidden_nodes=options.get("forbidden_nodes"),
+                no_cross_midfield_before_s=float(options.get("no_cross_midfield_before_s", 0.0)),
+            )
+        elif self.augment_human_directives and self.engine.rng.random() < 0.25:
+            if self.engine.rng.random() < 0.50:
+                self.no_cross_midfield_before_s = float(self.engine.rng.uniform(35.0, 120.0))
+            else:
+                own_base = self.engine.graph.resolve_anchor(self.agent_team, "OWN_BASE")
+                own_sup = self.engine.graph.resolve_anchor(self.agent_team, "OWN_SUPPLY")
+                pool = [i for i in range(self.num_nodes) if i not in (own_base, own_sup)]
+                k = int(self.engine.rng.integers(1, 4))
+                chosen = self.engine.rng.choice(pool, size=k, replace=False)
+                self.forbidden_node_indices = {int(c) for c in chosen}
+
+        obs = self._build_obs()
+        info = self._build_info({}, obs)
+        return obs, info
+
+    def step(self, action: Any) -> Tuple[np.ndarray, float, bool, bool, Dict[str, Any]]:
+        mask = self.get_action_mask()
+        emask = self.get_econ_mask()
+
+        if self.include_stance:
+            node_idx = int(action[0])
+            stance = STANCES[int(np.clip(action[1], 0, self.num_stances - 1))]
+            intent = FIRE_INTENTS[int(np.clip(action[2], 0, self.num_intents - 1))]
+            econ_cmd = int(np.clip(action[3], 0, self.num_econ - 1)) if len(action) >= 4 else 0
+            if not emask[econ_cmd]:
+                econ_cmd = 0
+        else:
+            node_idx = int(action)
+            stance = "mobile"
+            intent = "combat"
+            econ_cmd = 0
+
+        if node_idx < 0 or node_idx >= self.num_nodes or not mask[node_idx]:
+            legal = np.flatnonzero(mask)
+            node_idx = int(legal[0])
+
+        if node_idx == self._last_node_action:
+            self._steps_since_target_change = min(30, self._steps_since_target_change + 1)
+        else:
+            self._steps_since_target_change = 0
+            self._last_node_action = node_idx
+
+        enemy_override = None
+        if self._enemy_sentry_override_fn is not None:
+            enemy_override = self._enemy_sentry_override_fn(self.engine)
+
+        done, stats = self.engine.step(
+            sentry_target_node_idx=node_idx,
+            sentry_stance=stance,
+            sentry_fire_intent=intent,
+            sentry_econ_cmd=econ_cmd,
+            use_director_for_agent_sentry=False,
+        )
+        if enemy_override is not None:
+            e_node, e_stance, e_intent, e_econ = enemy_override
+            es = self.engine.robots[f"{self.enemy_team}_sentry"]
+            if e_econ == 1:
+                self.engine.execute_buyback(es)
+            elif e_econ == 2:
+                self.engine.execute_remote_heal(es)
+            es.target_node_idx = int(e_node)
+            self.engine.apply_sentry_stance(es, STANCES[int(np.clip(e_stance, 0, self.num_stances - 1))])
+            es.fire_intent = FIRE_INTENTS[int(np.clip(e_intent, 0, self.num_intents - 1))]
+
+        reward = self._compute_reward(stats, done)
+        obs = self._build_obs()
+        info = self._build_info(stats, obs)
+        return obs, float(reward), bool(done), False, info
+
+    def _compute_reward(self, stats: Dict[str, float], done: bool) -> float:
+        """Pure-win RMUC 2027 tactical reward with natural economic opportunity cost."""
+        r = 0.0
+
+        # 1. Core RMUC 2027 Territory & Control Degree
+        r += 0.065 * stats.get("control_delta_diff", 0.0)
+        r += 0.50 * stats.get("territory_flipped_for_us", 0.0)
+        r -= 0.40 * stats.get("territory_flipped_against_us", 0.0)
+
+        # 2. Combat, Survival & Weakened Cure
+        r += 0.0038 * stats.get("sentry_dmg_dealt", 0.0)
+        r += 0.45 * stats.get("sentry_kills", 0.0)
+        r -= 0.0022 * stats.get("sentry_dmg_taken", 0.0)
+        r -= 0.55 * stats.get("sentry_died", 0.0)
+        r += 0.45 * stats.get("sentry_cured_weakened", 0.0)
+
+        # Economic opportunity-cost shaping grounded in official shared gold & 4x respawn rules:
+        if stats.get("sentry_buyback", 0.0) > 0.0:
+            own_ts = self.engine.teams[self.agent_team]
+            s = self.engine.robots[f"{self.agent_team}_sentry"]
+            r -= 0.18
+            # Extra penalty if draining team gold below infantry 17mm resupply cushion
+            inf_low = any(
+                self.engine.robots[f"{self.agent_team}_{sl}"].ammo < 60.0
+                for sl in ("infantry_1", "infantry_2")
+            )
+            if own_ts.gold < 80.0 and inf_low:
+                r -= 0.45
+            # Extra penalty if buying back right next to OWN_SUPPLY or when base<2000 (4x free respawn!)
+            if self.engine.is_respawn_accelerated(s):
+                r -= 0.35
+        r -= 0.12 * stats.get("sentry_remote_heal", 0.0)
+
+        # 3. Proactive Base Defense & Early Radar Interception
+        r -= 0.0028 * stats.get("own_base_dmg", 0.0)
+        r += 0.0040 * stats.get("sentry_base_intercept_dmg", 0.0)
+        r += 0.60 * stats.get("sentry_base_intercept_kill", 0.0)
+
+        # 4. Strategic Objectives: Outpost, Base, Fortress Breach, Tech Core Disrupt, Runes
+        r += 0.0030 * stats.get("sentry_outpost_dmg", 0.0)
+        r += 1.25 * stats.get("sentry_outpost_destroyed", 0.0)
+        r += 0.0020 * stats.get("enemy_base_dmg", 0.0)
+        r += 1.50 * stats.get("sentry_fortress_breach", 0.0)
+        r += 0.80 * stats.get("sentry_disrupt_event", 0.0)
+        r += 1.50 * stats.get("sentry_rune_small", 0.0)
+        r += 2.50 * stats.get("sentry_rune_large", 0.0)
+
+        # 5. Anti-oscillation penalty
+        if stats.get("switched_target", 0.0) > 0.0 and self._steps_since_target_change == 0:
+            r -= 0.012
+
+        # 6. Dominant Terminal Match Outcome
+        if done:
+            if self.engine.winner == self.agent_team:
+                r += 8.0
+            elif self.engine.winner == self.enemy_team:
+                r -= 8.0
+        return r
+
+    def _norm_xy(self, x: float, y: float) -> Tuple[float, float]:
+        w = self.engine.graph.width_m
+        h = self.engine.graph.height_m
+        if self.agent_team == "red":
+            return x / w, y / h
+        return (w - x) / w, (h - y) / h
+
+    def _norm_vxy(self, vx: float, vy: float) -> Tuple[float, float]:
+        sign = 1.0 if self.agent_team == "red" else -1.0
+        return float(np.clip(sign * vx / 4.0, -1.5, 1.5)), float(np.clip(sign * vy / 4.0, -1.5, 1.5))
+
+    def _build_obs(self) -> np.ndarray:
+        eng = self.engine
+        own_ts = eng.teams[self.agent_team]
+        opp_ts = eng.teams[self.enemy_team]
+        breach_req = float(eng.rules["structures"].get("fortress_breach_time_s", 4.0))
+
+        own_hp_sum = sum(r.hp for r in eng.robots.values() if r.team == self.agent_team and r.alive)
+        opp_hp_sum = sum(r.hp for r in eng.robots.values() if r.team == self.enemy_team and r.alive)
+        own_alive = sum(1 for r in eng.robots.values() if r.team == self.agent_team and r.alive)
+        opp_alive = sum(1 for r in eng.robots.values() if r.team == self.enemy_team and r.alive)
+
+        max_base_threat = 0.0
+        for b in eng.enemy_beliefs.values():
+            if b.est_alive and b.confidence > 0.15:
+                prox = max(0.0, 1.0 - b.dist_to_own_base / 16.0)
+                closing = max(0.0, b.base_closing_speed / 3.5)
+                threat = b.confidence * (0.65 * prox + 0.35 * closing)
+                max_base_threat = max(max_base_threat, threat)
+
+        feats = []
+        # 1. Global referee, mechanisms, & macro situational balance (24)
+        rw = eng.current_rune_window()
+        feats.extend(
+            [
+                eng.t / eng.duration_s,
+                1.0 if eng.t >= eng.decisive_unlock_s else 0.0,
+                own_ts.base_hp / own_ts.base_max_hp,
+                opp_ts.base_hp / opp_ts.base_max_hp,
+                1.0 if (own_ts.base_armor_open or own_ts.base_force_open_timer_s > 0.0) else 0.0,
+                1.0 if (opp_ts.base_armor_open or opp_ts.base_force_open_timer_s > 0.0) else 0.0,
+                1.0 if own_ts.outpost_alive else 0.0,
+                own_ts.outpost_hp / own_ts.outpost_max_hp,
+                1.0 if own_ts.outpost_buff_disabled_timer_s > 0.0 else 0.0,
+                1.0 if opp_ts.outpost_alive else 0.0,
+                opp_ts.outpost_hp / opp_ts.outpost_max_hp,
+                float(np.clip((own_ts.control_degree - opp_ts.control_degree) / 150.0, -1.5, 1.5)),
+                own_ts.tech_core_level / 4.0,
+                opp_ts.tech_core_level / 4.0,
+                own_ts.rune_buff_timer_s / 45.0,
+                opp_ts.rune_buff_timer_s / 45.0,
+                1.0 if (rw is not None and rw[0] == "small") else 0.0,
+                1.0 if (rw is not None and rw[0] == "large") else 0.0,
+                1.0 if eng.is_rune_unclaimed_for(self.agent_team) else 0.0,
+                min(1.0, opp_ts.fortress_breach_progress_s / breach_req),
+                min(1.0, own_ts.fortress_breach_progress_s / breach_req),
+                float(np.clip((own_hp_sum - opp_hp_sum) / 1350.0, -1.5, 1.5)),
+                (own_alive - opp_alive) / 4.0,
+                float(np.clip(max_base_threat, 0.0, 1.5)),
+            ]
+        )
+
+        # 2. Radar & Dart intelligence state (7)
+        feats.extend(
+            [
+                own_ts.radar_coverage,
+                own_ts.radar_double_vuln_timer_s / 30.0,
+                opp_ts.radar_double_vuln_timer_s / 30.0,
+                own_ts.darts_remaining / 4.0,
+                opp_ts.darts_remaining / 4.0,
+                min(1.0, own_ts.dart_hits_landed / 4.0),
+                min(1.0, opp_ts.dart_hits_landed / 4.0),
+            ]
+        )
+
+        # 3. Official 0x0208 Team Shared Economy & Tech Core Natural Income State (9)
+        s = eng.robots[f"{self.agent_team}_sentry"]
+        es = eng.robots[f"{self.enemy_team}_sentry"]
+        bb_cost = eng.buyback_cost_for(s)
+        allies_low_ammo = sum(
+            1
+            for slot in ("heavy", "infantry_1", "infantry_2")
+            if eng.robots[f"{self.agent_team}_{slot}"].ammo / max(1.0, eng.robots[f"{self.agent_team}_{slot}"].ammo_max) < 0.35
+        ) / 3.0
+        feats.extend(
+            [
+                min(2.0, own_ts.gold / 600.0),
+                min(2.0, bb_cost / 400.0),
+                1.0 if eng.can_buyback(s) else 0.0,
+                1.0 if eng.can_remote_heal(s) else 0.0,
+                min(1.5, s.buyback_count / 3.0),
+                min(1.5, s.respawn_timer_s / 60.0),
+                allies_low_ammo,
+                min(1.5, own_ts.tech_core_income_per_10s / 80.0),
+                min(1.0, own_ts.fortress_reserve_ammo / 300.0),
+            ]
+        )
+
+        # 4. Territory states (6)
+        for tkey in (
+            f"{self.agent_team}_outpost_territory",
+            f"{self.enemy_team}_outpost_territory",
+        ):
+            tr = eng.territories[tkey]
+            feats.extend(
+                [
+                    1.0 if tr.controller == self.agent_team else -1.0,
+                    1.0 if tr.contested else 0.0,
+                    tr.capture_progress_s / 5.0,
+                ]
+            )
+
+        # 5. Own Sentry state + Official RMUC 2027 Stance CD/Decay, OOC & 4x Respawn flags (24)
+        sx, sy = self._norm_xy(s.x, s.y)
+        stance_norm = STANCES.index(s.stance) / 2.0 if s.stance in STANCES else 0.0
+        intent_norm = FIRE_INTENTS.index(s.fire_intent) / 2.0 if s.fire_intent in FIRE_INTENTS else 0.0
+        decay_t = float(eng.rules.get("sentry_stance_rules", {}).get("decay_threshold_s", 180.0))
+        cd_max = float(eng.rules.get("sentry_stance_rules", {}).get("switch_cooldown_s", 5.0))
+        feats.extend(
+            [
+                sx,
+                sy,
+                s.z / 1.0,
+                s.hp / s.max_hp,
+                s.ammo / max(1.0, s.ammo_max),
+                min(1.5, s.ammo / 500.0),
+                1.0 if s.alive else 0.0,
+                1.0 if s.weakened else 0.0,
+                1.0 if es.weakened else 0.0,
+                1.0 if s.is_moving else 0.0,
+                1.0 if s.crossing_buff_timer_s > 0.0 else 0.0,
+                s.current_node_idx / max(1, self.num_nodes - 1),
+                s.target_node_idx / max(1, self.num_nodes - 1),
+                stance_norm,
+                intent_norm,
+                max(0.0, min(1.0, s.rune_attempt_progress_s / 6.5)),
+                min(1.0, self._steps_since_target_change / 15.0),
+                min(1.0, s.stance_switch_cd_s / max(1.0, cd_max)),
+                max(0.0, 1.0 - s.stance_attack_used_s / max(1.0, decay_t)),
+                max(0.0, 1.0 - s.stance_defense_used_s / max(1.0, decay_t)),
+                1.0 if eng.is_out_of_combat(s) else 0.0,
+                1.0 if s.remote_heal_pending_s > 0.0 else 0.0,
+                1.0 if eng.is_fortress_active(self.agent_team) else 0.0,
+                1.0 if eng.is_respawn_accelerated(s) else 0.0,
+            ]
+        )
+
+        # 6. Friendly teammates (3 x 10 = 30, from Referee 0x020B + 0x0003)
+        for slot in ("heavy", "infantry_1", "infantry_2"):
+            r = eng.robots[f"{self.agent_team}_{slot}"]
+            rx, ry = self._norm_xy(r.x, r.y)
+            busy = (
+                1.0
+                if (
+                    r.assembly_remaining_s > 0
+                    or r.tech_core_progress_s > 0
+                    or r.rune_attempt_progress_s > 0
+                )
+                else 0.0
+            )
+            feats.extend([rx, ry, r.hp / r.max_hp, r.ammo / r.ammo_max, 1.0 if r.alive else 0.0, busy])
+            feats.extend([1.0 if c in r.capabilities else 0.0 for c in CAP_ORDER])
+
+        # 7. Enemy POMDP Beliefs from Radar + Sentry Self LOS + Referee 0x0003 HP (4 x 16 = 64)
+        for slot in ("heavy", "infantry_1", "infantry_2", "sentry"):
+            rid = f"{self.enemy_team}_{slot}"
+            b = eng.enemy_beliefs[rid]
+            real_e = eng.robots[rid]
+            ex, ey = self._norm_xy(b.est_x, b.est_y)
+            evx, evy = self._norm_vxy(b.est_vx, b.est_vy)
+            feats.extend(
+                [
+                    ex,
+                    ey,
+                    evx,
+                    evy,
+                    min(1.0, b.dist_to_own_base / 28.0),
+                    float(np.clip(b.base_closing_speed / 4.0, -1.2, 1.2)),
+                    b.confidence,
+                    min(1.0, b.age_s / 15.0),
+                    1.0 if b.visible_now else 0.0,
+                    1.0 if b.seen_by_radar else 0.0,
+                    1.0 if b.est_alive else 0.0,
+                    b.est_hp_frac,
+                ]
+            )
+            feats.extend([1.0 if c in real_e.capabilities else 0.0 for c in CAP_ORDER])
+
+        return np.asarray(feats, dtype=np.float32)
+
+    def _build_privileged_state(self, obs: np.ndarray) -> np.ndarray:
+        eng = self.engine
+        priv = []
+        for slot in ("heavy", "infantry_1", "infantry_2", "sentry"):
+            e = eng.robots[f"{self.enemy_team}_{slot}"]
+            ex, ey = self._norm_xy(e.x, e.y)
+            priv.extend(
+                [
+                    ex,
+                    ey,
+                    e.z / 1.0,
+                    e.ammo / max(1.0, e.ammo_max),
+                    min(1.0, e.tech_core_progress_s / 16.0),
+                    min(1.0, e.rune_attempt_progress_s / 6.5),
+                    1.0 if e.is_moving else 0.0,
+                ]
+            )
+        for team_key in (self.enemy_team, self.agent_team):
+            play = eng.teams[team_key].active_play
+            priv.extend([1.0 if p == play else 0.0 for p in self._play_names])
+            priv.append(1.0 if play.startswith("proc_") else 0.0)
+        return np.concatenate([obs, np.asarray(priv, dtype=np.float32)], axis=0)
+
+    def _build_info(self, stats: Dict[str, float], obs: np.ndarray) -> Dict[str, Any]:
+        sentry = self.engine.robots[f"{self.agent_team}_sentry"]
+        sx, _ = self._norm_xy(sentry.x, sentry.y)
+        return {
+            "t": self.engine.t,
+            "winner": self.engine.winner,
+            "win_reason": self.engine.win_reason,
+            "action_mask": self.get_action_mask(),
+            "econ_mask": self.get_econ_mask(),
+            "critic_state": self._build_privileged_state(obs),
+            "red_control": self.engine.teams["red"].control_degree,
+            "blue_control": self.engine.teams["blue"].control_degree,
+            "red_base_hp": self.engine.teams["red"].base_hp,
+            "blue_base_hp": self.engine.teams["blue"].base_hp,
+            "red_gold": self.engine.teams["red"].gold,
+            "blue_gold": self.engine.teams["blue"].gold,
+            "sentry_forward_depth": sx,
+            "sentry_kills": sentry.kills,
+            "sentry_deaths": sentry.deaths,
+            "sentry_buybacks": sentry.buyback_count,
+            "sentry_remote_heals": sentry.remote_heal_uses,
+            "sentry_special_edges": sentry.special_edges_used,
+            "sentry_runes": sentry.runes_activated,
+            "sentry_breaches": sentry.fortress_breaches,
+            "sentry_outposts": sentry.outposts_destroyed,
+            "events": list(self.engine.step_events),
+            "step_stats": stats,
+        }
