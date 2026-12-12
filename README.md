@@ -32,10 +32,11 @@ sentry-rl-decision/
 ├── scripts/                          # 一键训练、画图、多模式评测、8 场景诊断、ONNX 导出与回放脚本
 ├── tests/                            # 12 项完整单元测试与官方规则回归测试
 ├── pretrained/                       # 已训练好的代表模型权重（PyTorch + 部署用 ONNX）与训练日志
-│   └── v5_2_pure_rmuc2027/
-│       ├── best.pt                   # 2.0M 步 7 代自博弈最优权重（Eval 80–85%）
-│       ├── sentry_actor_v5_2_pure_rmuc2027.onnx  # 704 KB 纯 Actor ONNX（实车部署）
-│       └── train_metrics.jsonl       # 完整训练曲线原始指标
+│   ├── v5_3_pure_rmuc2027/           # 最新推荐（修复防御姿态冷却叠加 & 能量机关重试，Eval 84%）
+│   │   ├── latest_2m.pt              # 2.0M 步 7 代自博弈最优模型（Pure RL 84% / 破堡开局 80%）
+│   │   ├── sentry_actor_v5_3_pure_rmuc2027.onnx  # 704 KB 纯 Actor ONNX（实车部署）
+│   │   └── train_metrics.jsonl       # 完整训练曲线原始指标
+│   └── v5_2_pure_rmuc2027/           # 历史归档对照版本
 └── docs/images/                      # 2027 地图拓扑图、训练曲线与 8 场景战术大脑诊断图
 ```
 
@@ -82,23 +83,24 @@ sentry-rl-decision/
 - **胜率门控历史自博弈联赛（Self-Play League）**：训练 60 万步且 Eval 胜率突破门槛（`50%`）后解锁历史强敌池（最多保留 8 代，60% 对局对抗历史最强 RL 哨兵 + 40% 保留战术导演对手防过拟合）。
 - **赛前硬性任务队列（[mission.py](src/sentry_sim/mission.py)）**：支持开局按确定性规则执行指定任务链，同时每步持续前向刷新 GRU 隐状态（Warm-up），移交瞬间无缝衔接自主 RL。
 
-### 2. 已训练模型实测效果（`pretrained/v5_2_pure_rmuc2027`）
+### 2. 已训练模型实测效果（最新推荐：`pretrained/v5_3_pure_rmuc2027`）
 
-训练 200 万步（16 并行进程 + RTX 4060 CUDA，自博弈池迭代 7 代 `sp=7`），25 局独立多流派评测结果：
+训练 200 万步（16 并行进程 + RTX 4060 CUDA，自博弈池迭代 7 代 `sp=7`，峰值 Eval `90%`），25 局独立多流派评测结果：
 
-| 模式（25 局独立评测） | 胜率 | 控制度差 | 己方基地掉血 | 哨兵 K / D | 能量机关 / 破堡 / 拆前哨 |
+| 模式（25 局独立评测，`v5.3 2.0M`） | 胜率 | 控制度差 | 己方基地掉血 | 哨兵 K / D | 能量机关 / 破堡 / 拆前哨 |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| 规则基线哨兵（Baseline） | `60.0%` | `+28.0` | `1159` | `5.56 / 2.72` | — |
-| **Pure RL 自主（`v5.2 best.pt`）** | **`80.0%`** | **`+167.7`** | **`985`** | **`8.28 / 2.68`** | `0.00 / 0.00 / 0.76` |
-| 赛前指令：`small_rune_then_outpost` | `60.0%` | `+102.9` | `1277` | `5.84 / 3.04` | `0.32 / 0.00 / 0.56` |
-| 赛前指令：`opening_outpost_blitz` | `60.0%` | `+34.0` | `1408` | `5.40 / 3.96` | `0.00 / 0.00 / 0.92` |
-| 赛前指令：`fortress_breach_opening` | `56.0%` | `+51.1` | `1283` | `6.52 / 3.64` | `0.00 / 0.36 / 0.76` |
+| 规则基线哨兵（Baseline） | `68.0%` | `+43.8` | `1252` | `4.48 / 2.80` | — |
+| **Pure RL 自主（`v5.3 latest_2m.pt`）** | **`84.0%`** | **`+136.5`** | `1370` | **`9.12 / 3.72`** | `0.00 / 0.00 / 0.68` |
+| 赛前指令：`fortress_breach_opening` | **`80.0%`** | **`+103.6`** | `1358` | **`8.08 / 3.76`** | `0.00 / 0.36 / 0.84` |
+| 赛前指令：`small_rune_then_outpost` | `68.0%` | **`+130.5`** | **`1295`** | `7.72 / 3.76` | `0.36 / 0.00 / 0.84` |
+| 赛前指令：`opening_outpost_blitz` | `48.0%` | `+27.0` | `1600` | `6.40 / 3.76` | `0.00 / 0.00 / 1.12` |
 
-- **雷达偷家拦截压测（20 次）**：提前回防拦截率 **`100.0%`**，45 秒强攻基地存活率 **`100.0%`**（平均剩余血量 `2725 / 3000`）。
+- **动态姿态切换与狗洞增益**：修复防御姿态 `1/3` 冷却叠加漏洞后，哨兵学会了**跑图转场切移动姿态（全功率免 25% 易伤）→ 进团/拆前哨切进攻姿态**，并主动借隧道拿 120 秒 `1.5×` 冷却 + `50%` 防御增益。
+- **雷达偷家拦截压测（20 次）**：45 秒强攻基地存活率 **`100.0%`**（20/20 全守住，平均剩余血量 `2684 / 3000`）。
 
-![v5.2 Training Curve](docs/images/v5_2_pure_rmuc2027_training_curve.png)
+![v5.3 Training Curve](docs/images/v5_3_pure_rmuc2027_training_curve.png)
 
-![v5.2 8-Scenario Tactical Brain Showcase](docs/images/v5_2_tactical_scenarios_showcase.png)
+![v5.3 8-Scenario Tactical Brain Showcase](docs/images/v5_3_tactical_scenarios_showcase.png)
 
 ---
 
@@ -126,14 +128,14 @@ python scripts/inspect_arena.py
 ### 3. 直接评测预训练模型 / 导出 ONNX
 
 ```bash
-# 使用仓库自带的预训练模型跑 25 局全套评测 + 偷家压测 + 买活探针
-python scripts/eval_v2.py --checkpoint pretrained/v5_2_pure_rmuc2027/best.pt --episodes 25 --device cpu
+# 使用仓库自带的最新 v5.3 预训练模型跑 25 局全套评测 + 偷家压测 + 买活探针
+python scripts/eval_v2.py --checkpoint pretrained/v5_3_pure_rmuc2027/latest_2m.pt --episodes 25 --device cpu
 
 # 生成 8 场景战术大脑诊断海报
-python scripts/scenario_showcase.py --checkpoint pretrained/v5_2_pure_rmuc2027/best.pt --out artifacts/showcase.png --device cpu
+python scripts/scenario_showcase.py --checkpoint pretrained/v5_3_pure_rmuc2027/latest_2m.pt --out artifacts/showcase.png --device cpu
 
 # 导出实车部署用 Actor-only ONNX
-python scripts/export_onnx.py --checkpoint pretrained/v5_2_pure_rmuc2027/best.pt --out artifacts/sentry_actor.onnx
+python scripts/export_onnx.py --checkpoint pretrained/v5_3_pure_rmuc2027/latest_2m.pt --out artifacts/sentry_actor.onnx
 ```
 
 ### 4. 从零启动自博弈训练
