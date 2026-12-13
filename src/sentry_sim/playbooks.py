@@ -24,26 +24,46 @@ OFFENSIVE_ANCHORS = (
     "ENEMY_CENTRAL_BUFF",
     "OWN_CENTRAL_BUFF",
     "ENEMY_OUTPOST",
+    "ENEMY_OUTPOST_COVER",
+    "ENEMY_OUTPOST_SNIPE",
     "ENEMY_FORTRESS",
+    "ENEMY_FORTRESS_COVER_N",
+    "ENEMY_FORTRESS_COVER_S",
     "ENEMY_NEAR_EXIT",
     "ENEMY_TUNNEL",
+    "ENEMY_TUNNEL_AMBUSH",
     "ENEMY_TRAPEZOID_EXIT",
     "ENEMY_HW_SOUTH",
     "ENEMY_HW_NORTH",
     "ENEMY_CENTRAL_FOOT",
+    "ENEMY_PILLAR",
+    "ENEMY_CENTRAL_PEEK_N",
+    "ENEMY_CENTRAL_PEEK_S",
     "ENEMY_BASE",
-    "ENEMY_ASSEMBLY",
+    "ENEMY_BASE_FLANK",
+    "ENEMY_SUPPLY_CHOKE_1",
+    "ENEMY_SUPPLY_CHOKE_2",
 )
 DEFENSIVE_ANCHORS = (
     "OWN_BASE",
+    "OWN_BASE_FLANK",
     "OWN_FORTRESS",
+    "OWN_FORTRESS_COVER_N",
+    "OWN_FORTRESS_COVER_S",
     "OWN_OUTPOST",
+    "OWN_OUTPOST_COVER",
+    "OWN_OUTPOST_SNIPE",
     "OWN_TRAPEZOID",
     "OWN_TRAPEZOID_EXIT",
+    "OWN_TUNNEL_AMBUSH",
     "OWN_HW_SOUTH",
     "OWN_HW_NORTH",
     "OWN_CENTRAL_FOOT",
     "OWN_CENTRAL_BUFF",
+    "OWN_PILLAR",
+    "OWN_CENTRAL_PEEK_N",
+    "OWN_CENTRAL_PEEK_S",
+    "OWN_OOC_COVER",
 )
 STAGING_ANCHORS = (
     "OWN_CENTRAL_FOOT",
@@ -52,6 +72,9 @@ STAGING_ANCHORS = (
     "OWN_TUNNEL",
     "OWN_HW_SOUTH",
     "OWN_OUTPOST",
+    "OWN_OUTPOST_COVER",
+    "OWN_FORTRESS_COVER_S",
+    "OWN_OOC_COVER",
 )
 
 
@@ -487,6 +510,13 @@ class TeamDirector:
             )
             stance, intent = self._pick_stance_and_intent(r, role, tgt, enemy_state)
             actions[rid] = (tgt, stance, intent)
+
+        # Official RMUC 2027 Table 7-4 (R57): enforce unilateral forbidden zones for ALL non-RL bots!
+        forbid_tag = f"forbidden_{self.team}"
+        safe_fallback = self.graph.resolve_anchor(self.team, "OWN_CENTRAL_BUFF")
+        for rid, (tgt, stance, intent) in list(actions.items()):
+            if forbid_tag in self.graph.nodes[tgt].tags:
+                actions[rid] = (safe_fallback, stance, intent)
 
         return actions
 

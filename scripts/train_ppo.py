@@ -20,7 +20,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--preset",
         type=str,
-        default="v7_2_rmuc2027_legal_aux_counter",
+        default="v7_3_rmuc2027_56nodes",
         choices=[
             "smoke",
             "stage1_fast",

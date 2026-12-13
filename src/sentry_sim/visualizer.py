@@ -269,7 +269,7 @@ def render_arena_overview(graph: ArenaGraph, out_path: str | Path) -> Path:
         fontsize=8.5,
     )
     ax.set_title(
-        "RMUC 2027 Official V1.0.0 2D Training Arena (28m x 15m | 32 Nodes | Exact 6 Tunnels per Fig 5-23 | High Vantage | Central Hex + Rune/Tech Core)",
+        f"RMUC 2027 Official V1.0.0 2D Training Arena (28m x 15m | {graph.num_nodes} Nodes | 6 Tunnels | Bumpy Road Blocked | R57 Forbidden Zones)",
         color="#f8fafc",
         fontsize=11.0,
         fontweight="bold",

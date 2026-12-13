@@ -35,7 +35,7 @@ plays:
     assignments:
       heavy: {role: "hold", target: "OWN_HIGHWAY_MID"}
       infantry_1: {role: "contest_territory", target: "OWN_CENTRAL_BUFF"}
-      infantry_2: {role: "flank", target: "ENEMY_ASSEMBLY", via: "ENEMY_RING_HIGHLAND"}
+      infantry_2: {role: "flank", target: "ENEMY_PILLAR", via: "ENEMY_RING_HIGHLAND"}
       sentry: {role: "push", target: "ENEMY_CENTRAL_BUFF"}
 
   tech_core_economy_boom:

@@ -18,12 +18,22 @@ from sentry_sim.map_graph import ArenaGraph
 def test_map_symmetry_and_connectivity():
     graph = ArenaGraph.from_yaml(ROOT / "configs" / "map_rmuc2027.yaml")
     cx, cy = graph.symmetry_center
-    assert graph.num_nodes == 32
+    assert graph.num_nodes == 56
 
     mirror_overrides = {
         "R_TUNNEL_SOUTH": "B_TUNNEL_NORTH",
         "R_HW_SOUTH": "B_HW_NORTH",
         "R_HW_NORTH": "B_HW_SOUTH",
+        "R_SUPPLY_CHOKE_E": "B_SUPPLY_CHOKE_W",
+        "R_SUPPLY_CHOKE_N": "B_SUPPLY_CHOKE_S",
+        "R_OUTPOST_COVER_W": "B_OUTPOST_COVER_E",
+        "R_OUTPOST_SNIPE_E": "B_OUTPOST_SNIPE_W",
+        "R_PILLAR_NORTH": "B_PILLAR_SOUTH",
+        "R_CENTRAL_PEEK_N": "B_CENTRAL_PEEK_S",
+        "R_CENTRAL_PEEK_S": "B_CENTRAL_PEEK_N",
+        "R_FORTRESS_COVER_N": "B_FORTRESS_COVER_S",
+        "R_FORTRESS_COVER_S": "B_FORTRESS_COVER_N",
+        "R_BASE_FLANK_N": "B_BASE_FLANK_S",
     }
     # Check exact 180-deg point symmetry between R_* and B_* nodes
     for n in graph.nodes:
@@ -38,10 +48,11 @@ def test_map_symmetry_and_connectivity():
     empty_caps = frozenset()
     leg_caps = frozenset({"DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL"})
     non_vantage = [n.idx for n in graph.nodes if "vantage" not in n.tags]
+    assert len(non_vantage) == 54
     for u in non_vantage:
         for v in non_vantage:
             assert math.isfinite(graph.shortest_cost(u, v, empty_caps))
-    # Leg/hybrid robots can reach ALL 28 nodes including High Vantage Points!
+    # Leg/hybrid robots can reach ALL 56 nodes including High Vantage Points!
     for u in range(graph.num_nodes):
         for v in range(graph.num_nodes):
             assert math.isfinite(graph.shortest_cost(u, v, leg_caps))
@@ -819,6 +830,62 @@ def test_v72_free_sentry_ammo_power_slope_and_counter_playbooks():
     assert "proc_vantage_overwatch" in seen_styles
     assert "proc_base_race_cheese" in seen_styles
     assert "proc_xp_turtle_scale" in seen_styles
+
+
+def test_v73_56node_no_bumpy_road_and_r57_forbidden_mask():
+    """Verify v7.3 56-node arena: Bumpy Road blocked + Official Table 7-4 (R57) unilateral forbidden zones hard-masked & zero pass-through leaks."""
+    graph = ArenaGraph.from_yaml(ROOT / "configs" / "map_rmuc2027.yaml")
+    assert graph.num_nodes == 56
+
+    # 1. Bumpy Road (起伏路段) has NO direct edge on either side
+    for u_id, v_id in (
+        ("R_SUPPLY_CHOKE_E", "R_HW_SOUTH"),
+        ("R_SUPPLY", "R_HW_SOUTH"),
+        ("B_SUPPLY_CHOKE_W", "B_HW_NORTH"),
+        ("B_SUPPLY", "B_HW_NORTH"),
+    ):
+        u_i = graph.node_by_id[u_id].idx
+        v_i = graph.node_by_id[v_id].idx
+        assert all(e.v_idx != v_i for e in graph.adj[u_i])
+        assert all(e.v_idx != u_i for e in graph.adj[v_i])
+
+    # 2. Zero shortest-path pass-through leaks into enemy forbidden zones (ENEMY_SUPPLY & ENEMY_ASSEMBLY)
+    for team in ("red", "blue"):
+        forbid_tag = f"forbidden_{team}"
+        forbid_set = {n.idx for n in graph.nodes if forbid_tag in n.tags}
+        assert len(forbid_set) == 2  # ENEMY_SUPPLY & ENEMY_ASSEMBLY
+        legal_nodes = [n.idx for n in graph.nodes if n.idx not in forbid_set]
+        for caps in (
+            frozenset(),
+            frozenset({"CRAWL_TUNNEL"}),
+            frozenset({"DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL"}),
+            frozenset({"CRAWL_TUNNEL", "DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL"}),
+        ):
+            for u in legal_nodes:
+                for v in legal_nodes:
+                    edges = graph.shortest_path_edges(u, v, caps)
+                    for e in edges:
+                        assert e.v_idx not in forbid_set, f"Forbidden leak for {team}: {graph.nodes[u].id}->{graph.nodes[v].id} via {graph.nodes[e.v_idx].id}"
+
+    # 3. Official R57 hard action mask blocks ENEMY_SUPPLY & ENEMY_ASSEMBLY for BOTH red & blue
+    for team in ("red", "blue"):
+        env = SentryTacticsEnv(configs_dir=ROOT / "configs", agent_team=team, include_stance=True, seed=2027)
+        _, info = env.reset(seed=2027, options={"force_full_match": True})
+        mask = info["action_mask"]
+        assert mask.shape == (56,)
+        e_sup = env.engine.graph.resolve_anchor(team, "ENEMY_SUPPLY")
+        e_asm = env.engine.graph.resolve_anchor(team, "ENEMY_ASSEMBLY")
+        o_sup = env.engine.graph.resolve_anchor(team, "OWN_SUPPLY")
+        o_asm = env.engine.graph.resolve_anchor(team, "OWN_ASSEMBLY")
+        assert not mask[e_sup]
+        assert not mask[e_asm]
+        assert mask[o_sup]
+        assert mask[o_asm]
+        # New 56-node spawn-camp chokes adjacent to enemy supply MUST be legal!
+        c1 = env.engine.graph.resolve_anchor(team, "ENEMY_SUPPLY_CHOKE_1")
+        c2 = env.engine.graph.resolve_anchor(team, "ENEMY_SUPPLY_CHOKE_2")
+        assert mask[c1] and mask[c2]
+
 
 
 

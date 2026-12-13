@@ -85,10 +85,14 @@ class HistoricalSentryOpponent:
             node_idx = self._from_ego_node(eng, ego_idx)
         else:
             src_idx = s.current_node_idx
+            forbid_tag = f"forbidden_{self.enemy_team}"
             rmask = torch.tensor(
                 [[
-                    self._from_ego_node(eng, ego_i) == src_idx
-                    or math.isfinite(eng.graph.shortest_cost(src_idx, self._from_ego_node(eng, ego_i), s.capabilities))
+                    (forbid_tag not in eng.graph.nodes[self._from_ego_node(eng, ego_i)].tags)
+                    and (
+                        self._from_ego_node(eng, ego_i) == src_idx
+                        or math.isfinite(eng.graph.shortest_cost(src_idx, self._from_ego_node(eng, ego_i), s.capabilities))
+                    )
                     for ego_i in range(eng.graph.num_nodes)
                 ]],
                 dtype=torch.bool,

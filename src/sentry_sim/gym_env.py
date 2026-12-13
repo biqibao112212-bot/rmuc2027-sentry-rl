@@ -393,9 +393,15 @@ class SentryTacticsEnv(gym.Env):
             return node_mask
 
         node_mask = np.ones(self.num_nodes, dtype=bool)
+        # Official RMUC 2027 Table 7-4 (R57): Unilateral Forbidden Zones (ENEMY_SUPPLY & ENEMY_ASSEMBLY).
+        # Entering enemy Supply or enemy Assembly > 3s incurs yellow/red cards; hard-mask permanently!
+        forbid_tag = f"forbidden_{self.agent_team}"
         # Mask out any node physically unreachable by Sentry's chassis capabilities (e.g., 3-step Vantage Point)
         src_idx = sentry.current_node_idx
         for n in self.engine.graph.nodes:
+            if forbid_tag in n.tags:
+                node_mask[n.idx] = False
+                continue
             if n.idx != src_idx and not np.isfinite(
                 self.engine.graph.shortest_cost(src_idx, n.idx, sentry.capabilities)
             ):
@@ -458,7 +464,12 @@ class SentryTacticsEnv(gym.Env):
             else:
                 own_base = self.engine.graph.resolve_anchor(self.agent_team, "OWN_BASE")
                 own_sup = self.engine.graph.resolve_anchor(self.agent_team, "OWN_SUPPLY")
-                pool = [i for i in range(self.num_nodes) if i not in (own_base, own_sup)]
+                forbid_tag = f"forbidden_{self.agent_team}"
+                pool = [
+                    i
+                    for i in range(self.num_nodes)
+                    if i not in (own_base, own_sup) and forbid_tag not in self.engine.graph.nodes[i].tags
+                ]
                 k = int(self.engine.rng.integers(1, 4))
                 chosen = self.engine.rng.choice(pool, size=k, replace=False)
                 self.forbidden_node_indices = {int(c) for c in chosen}
