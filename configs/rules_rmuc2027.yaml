@@ -127,10 +127,11 @@ tech_core:
   max_level: 4
   unlock_times_s: [0.0, 60.0, 120.0, 180.0]           # Official Table 5-11: Lv.1 0m, Lv.2 1m, Lv.3 2m, Lv.4 3m
   exchange_times_by_level_s: [14.0, 22.0, 32.0, 42.0] # Per-level mechanical difficulty time
-  # Realistic per-team skill cap distribution [Lv.0, Lv.1, Lv.2, Lv.3, Lv.4]:
-  team_cap_level_probs: [0.05, 0.10, 0.35, 0.38, 0.12]
+  # Realistic per-team skill cap distribution [Lv.0 (broken/incapable), Lv.1, Lv.2, Lv.3, Lv.4]:
+  team_cap_level_probs: [0.10, 0.14, 0.34, 0.32, 0.10]
   team_speed_scale_range: [0.75, 1.45]
-  level_fail_probs: [0.02, 0.06, 0.14, 0.28]
+  level_fail_probs: [0.08, 0.16, 0.28, 0.42]          # Realistic assembly failure/retry rates per tier
+  mech_damage_prob_on_fail: 0.22                      # Official p.89: collision damage permanently caps assembly!
   cooldown_s: 18.0
   retry_cooldown_s: 10.0
   assembly_invuln_cap_s: 45.0                         # Official Sec 5.6.4.7: up to 45s cumulative invuln per tier
@@ -421,6 +422,64 @@ radar_profiles:
     double_vuln_triggers: 2
     double_vuln_duration_s: 30.0
     double_vuln_bonus: 0.15
+
+# Official RMUC 2027 V1.0.0 Team Auto-Aim Hit-Rate & Sec 5.2 Adaptive Armor
+auto_aim:
+  baseline_hit_rate: 0.40           # Calibration baseline (40% hit rate = 1.0x nominal DPS)
+  team_hit_rate_tiers:
+    typical: {range: [0.24, 0.38], weight: 0.55}   # Average RMUC team (~30% hit rate)
+    solid:   {range: [0.38, 0.52], weight: 0.25}   # Above-average team (~45% hit rate)
+    elite:   {range: [0.52, 0.72], weight: 0.20}   # Top strong team (50-70% hit rate)
+  per_robot_jitter: [0.90, 1.10]    # Small per-robot variance around shared team auto-aim
+  adaptive_armor_enabled: true      # Official Sec 5.2: relative accuracy shifts armor damage mult
+  adaptive_armor_interval_s: 60.0   # 1 reinforcement opportunity per minute
+  adaptive_armor_min_mult: 0.82
+  adaptive_armor_max_mult: 1.18
+
+# Official RMUC 2027 V1.0.0 Sec 5.7.4 Radar Electromagnetic Waves (Info Wave & Jam Wave)
+radar_em_waves:
+  info_wave_profiles:
+    none:         {decode_prob: 0.00, weight: 0.50}  # No SDR Info Wave -> strictly blind to enemy HP/levels/ammo!
+    intermittent: {decode_prob: 0.45, weight: 0.25}  # Noisy/intermittent Info Wave decoding
+    stable:       {decode_prob: 0.92, weight: 0.25}  # Strong SDR Info Wave decoding
+  info_wave_fresh_timeout_s: 4.5    # Enemy internals mask back to unknown after 4.5s without packet
+  jam_wave_max_level: 3             # Official p.115: 3 interference wave difficulty levels
+  jam_escalate_prob_per_s:
+    offline: 0.0
+    weak:    0.0012
+    medium:  0.0028
+    strong:  0.0050
+
+# Realistic Radar Faults (Outlier Jumps, Phantom Base-Rush Ghosts, Mid-Match Dropout)
+radar_faults:
+  enabled: true
+  outlier_prob_by_profile:
+    offline: 0.0
+    weak:    0.16
+    medium:  0.08
+    strong:  0.03
+  outlier_jump_range_m: [4.5, 10.0]
+  ghost_base_prob_by_profile:
+    offline: 0.0
+    weak:    0.035
+    medium:  0.015
+    strong:  0.004
+  midgame_dropout_prob: 0.16
+  midgame_dropout_time_range_s: [60.0, 300.0]
+  midgame_dropout_dur_range_s: [60.0, 240.0]
+
+# Official RMUC 2027 V1.0.0 Sec 5.1.5 Mid-Match Hardware / Module Faults (Table 5-4)
+robot_faults:
+  enabled: true
+  match_fault_prob: 0.24            # 24% of matches trigger 1 mid-match fault on a random non-Sentry robot
+  trigger_time_range_s: [35.0, 280.0]
+  type_weights:
+    main_offline:   0.55            # Table 5-4: 5% HP/s drain to 0, respawn bar frozen (3v4 / 4v3!)
+    shooter_locked: 0.25            # Sec 5.1.5.3: speed module offline -> cannot fire ("哑巴车")
+    loc_offline:    0.20            # Sec 5.1.5.4: positioning module offline -> always accurate mark (+20% vuln)
+  main_offline_dur_range_s: [90.0, 420.0]
+  shooter_locked_dur_range_s: [60.0, 240.0]
+  loc_offline_dur_range_s: [90.0, 300.0]
 
 fog_of_war:
   enabled: true

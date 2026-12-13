@@ -19,6 +19,256 @@ FIRE_INTENTS = ("combat", "siege", "interact")
 ECON_CMDS = ("hold_gold", "buyback", "remote_heal")
 
 
+def build_sentry_obs(eng: RMUC2027Engine, team: str, steps_since_target_change: int = 7) -> np.ndarray:
+    """Canonical 189D RMUC 2027 V1.0.0 Legal POMDP Observation (100% Symmetric Ego-Mirrored for Red & Blue).
+
+    Strictly enforces official information boundaries:
+    - Unconditional (Referee regular link 0x0001/0x0003/0x0101/0x0201-0x020D + Sentry 9.5m LOS):
+      own HP/ammo/stances/gold/lambda, own teammates xy/HP/levels, public territories/control/runes,
+      and Sentry's own rolling 15s combat trade efficiency telemetry.
+    - Conditional (Official Sec 5.7.4 Radar Info Wave '信息波'):
+      enemy exact robot HP/alive/levels/weakened, enemy base/outpost HP, enemy tech core level,
+      enemy gold, and enemy fortress breach progress are STRICTLY MASKED to 0.0 when Info Wave is absent/stale!
+    """
+    opp = "blue" if team == "red" else "red"
+    own_ts = eng.teams[team]
+    opp_ts = eng.teams[opp]
+    beliefs = eng.enemy_beliefs_by_team[team]
+    breach_req = float(eng.rules["structures"].get("fortress_breach_time_s", 10.0))
+    n_nodes = eng.graph.num_nodes
+    w, h = eng.graph.width_m, eng.graph.height_m
+
+    def _norm_xy(x: float, y: float) -> Tuple[float, float]:
+        if team == "red":
+            return x / w, y / h
+        return (w - x) / w, (h - y) / h
+
+    def _norm_vxy(vx: float, vy: float) -> Tuple[float, float]:
+        sign = 1.0 if team == "red" else -1.0
+        return float(np.clip(sign * vx / 4.0, -1.5, 1.5)), float(np.clip(sign * vy / 4.0, -1.5, 1.5))
+
+    def _to_ego_node(world_idx: int) -> int:
+        if team == "red":
+            return world_idx
+        return (world_idx + (n_nodes // 2)) % n_nodes
+
+    info_fresh = eng.is_info_wave_fresh(team)
+    radar_recent = 1.0 if (eng.is_radar_online(team) and (eng.t - own_ts.radar_last_packet_t) <= 4.5) else 0.0
+
+    own_hp_sum = sum(r.hp for r in eng.robots.values() if r.team == team and r.alive)
+    opp_hp_sum = sum(r.hp for r in eng.robots.values() if r.team == opp and r.alive)
+    own_alive = sum(1 for r in eng.robots.values() if r.team == team and r.alive)
+    opp_alive = sum(1 for r in eng.robots.values() if r.team == opp and r.alive)
+
+    max_base_threat = 0.0
+    for b in beliefs.values():
+        if b.est_alive and b.confidence > 0.15:
+            prox = max(0.0, 1.0 - b.dist_to_own_base / 16.0)
+            closing = max(0.0, b.base_closing_speed / 3.5)
+            threat = b.confidence * (0.65 * prox + 0.35 * closing)
+            max_base_threat = max(max_base_threat, threat)
+
+    feats = []
+    # 1. Global referee, public 0x0101 events & Info-Wave-gated enemy macro (24)
+    rw = eng.current_rune_window()
+    hp_balance_feat = (
+        float(np.clip((own_hp_sum - opp_hp_sum) / 1350.0, -1.5, 1.5))
+        if info_fresh
+        else float(np.clip(own_hp_sum / 1350.0, 0.0, 1.5))
+    )
+    alive_balance_feat = ((own_alive - opp_alive) / 4.0) if info_fresh else (own_alive / 4.0)
+    feats.extend(
+        [
+            eng.t / eng.duration_s,
+            1.0 if eng.t >= eng.decisive_unlock_s else 0.0,
+            own_ts.base_hp / own_ts.base_max_hp,
+            (opp_ts.base_hp / opp_ts.base_max_hp) if info_fresh else 0.0,
+            1.0 if (own_ts.base_armor_open or own_ts.base_force_open_timer_s > 0.0) else 0.0,
+            1.0 if (opp_ts.base_armor_open or opp_ts.base_force_open_timer_s > 0.0) else 0.0,
+            1.0 if own_ts.outpost_alive else 0.0,
+            own_ts.outpost_hp / own_ts.outpost_max_hp,
+            1.0 if own_ts.outpost_buff_disabled_timer_s > 0.0 else 0.0,
+            1.0 if opp_ts.outpost_alive else 0.0,
+            (opp_ts.outpost_hp / opp_ts.outpost_max_hp) if info_fresh else 0.0,
+            float(np.clip((own_ts.control_degree - opp_ts.control_degree) / 150.0, -1.5, 1.5)),
+            own_ts.tech_core_level / 4.0,
+            (opp_ts.tech_core_level / 4.0) if info_fresh else 0.0,
+            own_ts.rune_buff_timer_s / 45.0,
+            opp_ts.rune_buff_timer_s / 45.0,
+            1.0 if (rw is not None and rw[0] == "small") else 0.0,
+            1.0 if (rw is not None and rw[0] == "large") else 0.0,
+            1.0 if eng.is_rune_unclaimed_for(team) else 0.0,
+            min(1.0, opp_ts.fortress_breach_progress_s / breach_req) if info_fresh else 0.0,
+            min(1.0, own_ts.fortress_breach_progress_s / breach_req),
+            hp_balance_feat,
+            alive_balance_feat,
+            float(np.clip(max_base_threat, 0.0, 1.5)),
+        ]
+    )
+
+    # 2. Radar, Official Sec 5.7.4 Info/Jam Waves & Dart intelligence (9)
+    feats.extend(
+        [
+            radar_recent,
+            1.0 if info_fresh else 0.0,
+            own_ts.jam_wave_level / 3.0,
+            own_ts.radar_double_vuln_timer_s / 30.0,
+            opp_ts.radar_double_vuln_timer_s / 30.0,
+            own_ts.darts_remaining / 4.0,
+            min(1.0, own_ts.dart_hits_landed / 4.0),
+            min(1.0, opp_ts.dart_hits_landed / 4.0),
+            min(2.0, opp_ts.gold / 800.0) if info_fresh else 0.0,
+        ]
+    )
+
+    # 2b. Legal Rolling 15s Combat Trade Efficiency Telemetry (4) — lets GRU infer auto-aim disadvantage!
+    s = eng.robots[f"{team}_sentry"]
+    es = eng.robots[f"{opp}_sentry"]
+    trade_ratio = (s.dps_dealt_ema - s.dps_taken_ema) / (s.dps_dealt_ema + s.dps_taken_ema + 15.0)
+    feats.extend(
+        [
+            min(2.0, s.dps_dealt_ema / 80.0),
+            min(2.0, s.dps_taken_ema / 80.0),
+            float(np.clip(trade_ratio, -1.0, 1.0)),
+            min(2.0, own_ts.team_hp_loss_ema / 120.0),
+        ]
+    )
+
+    # 3. Official 0x0208 Team Shared Economy, Tech Core Natural Income & Base Logistics Lambda (10)
+    bb_cost = eng.buyback_cost_for(s)
+    allies_low_ammo = sum(
+        1
+        for slot in ("heavy", "infantry_1", "infantry_2")
+        if eng.robots[f"{team}_{slot}"].ammo / max(1.0, eng.robots[f"{team}_{slot}"].ammo_max) < 0.35
+    ) / 3.0
+    feats.extend(
+        [
+            min(2.0, own_ts.gold / 800.0),
+            min(2.0, bb_cost / 500.0),
+            1.0 if eng.can_buyback(s) else 0.0,
+            1.0 if eng.can_remote_heal(s) else 0.0,
+            min(1.5, s.buyback_count / 3.0),
+            min(1.5, s.respawn_timer_s / 60.0),
+            allies_low_ammo,
+            min(1.5, own_ts.tech_core_income_per_10s / 120.0),
+            min(1.0, own_ts.fortress_reserve_ammo / 500.0),
+            eng.base_logistics_lambda(team),
+        ]
+    )
+
+    # 4. Territory states (4 official RMUC 2027 territories x 3 = 12)
+    for tkey in (
+        f"{team}_outpost_territory",
+        f"{opp}_outpost_territory",
+        f"{team}_base_territory",
+        f"{opp}_base_territory",
+    ):
+        tr = eng.territories[tkey]
+        feats.extend(
+            [
+                1.0 if tr.controller == team else -1.0,
+                1.0 if tr.contested else 0.0,
+                tr.capture_progress_s / 5.0,
+            ]
+        )
+
+    # 5. Own Sentry state + Official RMUC 2027 Stance CD/Decay, 3x 15s Enhanced Budgets, OOC & 4x Respawn (28)
+    sx, sy = _norm_xy(s.x, s.y)
+    stance_norm = STANCES.index(s.stance) / max(1.0, float(len(STANCES) - 1)) if s.stance in STANCES else 0.0
+    intent_norm = FIRE_INTENTS.index(s.fire_intent) / 2.0 if s.fire_intent in FIRE_INTENTS else 0.0
+    decay_t = float(eng.rules.get("sentry_stance_rules", {}).get("decay_threshold_s", 180.0))
+    enh_cap = float(eng.rules.get("sentry_stance_rules", {}).get("enhanced_budget_s", 15.0))
+    cd_max = float(eng.rules.get("sentry_stance_rules", {}).get("switch_cooldown_s", 5.0))
+    feats.extend(
+        [
+            sx,
+            sy,
+            s.z / 1.0,
+            s.hp / s.max_hp,
+            s.ammo / max(1.0, s.ammo_max),
+            min(1.5, s.ammo / 500.0),
+            1.0 if s.alive else 0.0,
+            1.0 if s.weakened else 0.0,
+            1.0 if (info_fresh and es.weakened) else 0.0,
+            1.0 if s.is_moving else 0.0,
+            1.0 if s.crossing_buff_timer_s > 0.0 else 0.0,
+            _to_ego_node(s.current_node_idx) / max(1, n_nodes - 1),
+            _to_ego_node(s.target_node_idx) / max(1, n_nodes - 1),
+            stance_norm,
+            intent_norm,
+            max(0.0, min(1.0, s.rune_attempt_progress_s / 6.5)),
+            min(1.0, steps_since_target_change / 15.0),
+            min(1.0, s.stance_switch_cd_s / max(1.0, cd_max)),
+            max(0.0, 1.0 - s.stance_mobile_used_s / max(1.0, decay_t)),
+            max(0.0, 1.0 - s.stance_attack_used_s / max(1.0, decay_t)),
+            max(0.0, 1.0 - s.stance_defense_used_s / max(1.0, decay_t)),
+            max(0.0, 1.0 - s.enh_mobile_used_s / max(1.0, enh_cap)),
+            max(0.0, 1.0 - s.enh_attack_used_s / max(1.0, enh_cap)),
+            max(0.0, 1.0 - s.enh_defense_used_s / max(1.0, enh_cap)),
+            1.0 if eng.is_out_of_combat(s) else 0.0,
+            1.0 if s.remote_heal_pending_s > 0.0 else 0.0,
+            1.0 if eng.is_fortress_active(team) else 0.0,
+            1.0 if eng.is_respawn_accelerated(s) else 0.0,
+        ]
+    )
+
+    # 5b. Infantry Levels (4 dims: own 2 unconditional; enemy 2 STRICTLY gated by Info Wave!)
+    b_e1 = beliefs[f"{opp}_infantry_1"]
+    b_e2 = beliefs[f"{opp}_infantry_2"]
+    feats.extend(
+        [
+            eng.robots[f"{team}_infantry_1"].level / 10.0,
+            eng.robots[f"{team}_infantry_2"].level / 10.0,
+            (b_e1.est_level / 10.0) if b_e1.has_hp_info else 0.0,
+            (b_e2.est_level / 10.0) if b_e2.has_hp_info else 0.0,
+        ]
+    )
+
+    # 6. Friendly teammates (3 x 10 = 30, from Referee 0x020B + 0x0003)
+    for slot in ("heavy", "infantry_1", "infantry_2"):
+        r = eng.robots[f"{team}_{slot}"]
+        rx, ry = _norm_xy(r.x, r.y)
+        busy = (
+            1.0
+            if (
+                r.assembly_remaining_s > 0
+                or r.tech_core_progress_s > 0
+                or r.rune_attempt_progress_s > 0
+            )
+            else 0.0
+        )
+        feats.extend([rx, ry, r.hp / r.max_hp, r.ammo / r.ammo_max, 1.0 if r.alive else 0.0, busy])
+        feats.extend([1.0 if c in r.capabilities else 0.0 for c in CAP_ORDER])
+
+    # 7. Enemy POMDP Beliefs from Sentry LOS + Radar + Conditional Info Wave (4 x 17 = 68)
+    for slot in ("heavy", "infantry_1", "infantry_2", "sentry"):
+        rid = f"{opp}_{slot}"
+        b = beliefs[rid]
+        real_e = eng.robots[rid]
+        ex, ey = _norm_xy(b.est_x, b.est_y)
+        evx, evy = _norm_vxy(b.est_vx, b.est_vy)
+        feats.extend(
+            [
+                ex,
+                ey,
+                evx,
+                evy,
+                min(1.0, b.dist_to_own_base / 28.0),
+                float(np.clip(b.base_closing_speed / 4.0, -1.2, 1.2)),
+                b.confidence,
+                min(1.0, b.age_s / 15.0),
+                1.0 if b.visible_now else 0.0,
+                1.0 if b.seen_by_radar else 0.0,
+                1.0 if b.has_hp_info else 0.0,
+                1.0 if b.est_alive else 0.0,
+                b.est_hp_frac,
+            ]
+        )
+        feats.extend([1.0 if c in real_e.capabilities else 0.0 for c in CAP_ORDER])
+
+    return np.asarray(feats, dtype=np.float32)
+
+
 class SentryTacticsEnv(gym.Env):
     """RMUC 2027 Sentry RL Environment (v4).
 
@@ -69,23 +319,25 @@ class SentryTacticsEnv(gym.Env):
         else:
             self.action_space = spaces.Discrete(self.num_nodes)
 
-        # Actor POMDP observation layout (179 dims — strictly RMUC 2027 V1.0.0 referee + radar + self LOS):
-        #   24 global referee, rune, fortress breach, & macro advantage indicators
-        # + 7  radar quality, double-vuln, & dart counts (max 4 darts/team)
+        # Actor POMDP observation layout (189 dims — strictly legal RMUC 2027 V1.0.0!):
+        #   24 global referee, public 0x0101 & Info-Wave-gated enemy macro
+        # + 9  radar freshness, Sec 5.7.4 Info/Jam Waves, double-vuln, darts & Info-Wave enemy gold
+        # + 4  legal rolling 15s combat trade efficiency EMA (auto-aim disadvantage inference!)
         # + 10 0x0208 team gold economy, Tech Core natural income, fortress reserve ammo, logistics lambda
         # + 12 territory states (4 official territories: 2 Outpost + 2 Base x 3)
         # + 28 own sentry state (weakened, finite ammo/500, stance CD/decay, 3x 15s enhanced budgets, OOC, fortress, 4x respawn)
-        # + 4  official Referee Infantry levels (2 friendly + 2 enemy infantry level / 10.0)
+        # + 4  Infantry levels (own 2 unconditional + enemy 2 strictly Info-Wave gated)
         # + 30 friendly teammates (3 x 10, from Referee 0x020B + 0x0003)
-        # + 64 enemy POMDP beliefs (4 x 16: pos, vel, base dist/closing speed, conf, age, HP, caps)
-        # = 179 float32 features
-        self.obs_dim = 24 + 7 + 10 + 12 + 28 + 4 + 30 + 64
+        # + 68 enemy POMDP beliefs (4 x 17: pos, vel, base dist/closing speed, conf, age, LOS/radar/has_hp_info, HP, caps)
+        # = 189 float32 features
+        self.obs_dim = 24 + 9 + 4 + 10 + 12 + 28 + 4 + 30 + 68
         self.observation_space = spaces.Box(
             low=-2.5, high=2.5, shape=(self.obs_dim,), dtype=np.float32
         )
 
         self._play_names = list(self.engine.playbooks_cfg["plays"].keys())
-        self.priv_dim = 28 + 2 * (len(self._play_names) + 1)
+        # Privileged Critic extras (52 + 2*(N_plays+1)): true enemy pos/HP/alive/level/faults + true team hit rates + radar/TC ground truth
+        self.priv_dim = 52 + 2 * (len(self._play_names) + 1)
         self.critic_dim = self.obs_dim + self.priv_dim
 
         self.forbidden_node_indices: set[int] = set()
@@ -324,205 +576,14 @@ class SentryTacticsEnv(gym.Env):
         return float(np.clip(sign * vx / 4.0, -1.5, 1.5)), float(np.clip(sign * vy / 4.0, -1.5, 1.5))
 
     def _build_obs(self) -> np.ndarray:
-        eng = self.engine
-        own_ts = eng.teams[self.agent_team]
-        opp_ts = eng.teams[self.enemy_team]
-        breach_req = float(eng.rules["structures"].get("fortress_breach_time_s", 4.0))
-
-        own_hp_sum = sum(r.hp for r in eng.robots.values() if r.team == self.agent_team and r.alive)
-        opp_hp_sum = sum(r.hp for r in eng.robots.values() if r.team == self.enemy_team and r.alive)
-        own_alive = sum(1 for r in eng.robots.values() if r.team == self.agent_team and r.alive)
-        opp_alive = sum(1 for r in eng.robots.values() if r.team == self.enemy_team and r.alive)
-
-        max_base_threat = 0.0
-        for b in eng.enemy_beliefs.values():
-            if b.est_alive and b.confidence > 0.15:
-                prox = max(0.0, 1.0 - b.dist_to_own_base / 16.0)
-                closing = max(0.0, b.base_closing_speed / 3.5)
-                threat = b.confidence * (0.65 * prox + 0.35 * closing)
-                max_base_threat = max(max_base_threat, threat)
-
-        feats = []
-        # 1. Global referee, mechanisms, & macro situational balance (24)
-        rw = eng.current_rune_window()
-        feats.extend(
-            [
-                eng.t / eng.duration_s,
-                1.0 if eng.t >= eng.decisive_unlock_s else 0.0,
-                own_ts.base_hp / own_ts.base_max_hp,
-                opp_ts.base_hp / opp_ts.base_max_hp,
-                1.0 if (own_ts.base_armor_open or own_ts.base_force_open_timer_s > 0.0) else 0.0,
-                1.0 if (opp_ts.base_armor_open or opp_ts.base_force_open_timer_s > 0.0) else 0.0,
-                1.0 if own_ts.outpost_alive else 0.0,
-                own_ts.outpost_hp / own_ts.outpost_max_hp,
-                1.0 if own_ts.outpost_buff_disabled_timer_s > 0.0 else 0.0,
-                1.0 if opp_ts.outpost_alive else 0.0,
-                opp_ts.outpost_hp / opp_ts.outpost_max_hp,
-                float(np.clip((own_ts.control_degree - opp_ts.control_degree) / 150.0, -1.5, 1.5)),
-                own_ts.tech_core_level / 4.0,
-                opp_ts.tech_core_level / 4.0,
-                own_ts.rune_buff_timer_s / 45.0,
-                opp_ts.rune_buff_timer_s / 45.0,
-                1.0 if (rw is not None and rw[0] == "small") else 0.0,
-                1.0 if (rw is not None and rw[0] == "large") else 0.0,
-                1.0 if eng.is_rune_unclaimed_for(self.agent_team) else 0.0,
-                min(1.0, opp_ts.fortress_breach_progress_s / breach_req),
-                min(1.0, own_ts.fortress_breach_progress_s / breach_req),
-                float(np.clip((own_hp_sum - opp_hp_sum) / 1350.0, -1.5, 1.5)),
-                (own_alive - opp_alive) / 4.0,
-                float(np.clip(max_base_threat, 0.0, 1.5)),
-            ]
-        )
-
-        # 2. Radar & Dart intelligence state (7)
-        feats.extend(
-            [
-                own_ts.radar_coverage,
-                own_ts.radar_double_vuln_timer_s / 30.0,
-                opp_ts.radar_double_vuln_timer_s / 30.0,
-                own_ts.darts_remaining / 4.0,
-                opp_ts.darts_remaining / 4.0,
-                min(1.0, own_ts.dart_hits_landed / 4.0),
-                min(1.0, opp_ts.dart_hits_landed / 4.0),
-            ]
-        )
-
-        # 3. Official 0x0208 Team Shared Economy, Tech Core Natural Income & Base Logistics Lambda (10)
-        s = eng.robots[f"{self.agent_team}_sentry"]
-        es = eng.robots[f"{self.enemy_team}_sentry"]
-        bb_cost = eng.buyback_cost_for(s)
-        allies_low_ammo = sum(
-            1
-            for slot in ("heavy", "infantry_1", "infantry_2")
-            if eng.robots[f"{self.agent_team}_{slot}"].ammo / max(1.0, eng.robots[f"{self.agent_team}_{slot}"].ammo_max) < 0.35
-        ) / 3.0
-        feats.extend(
-            [
-                min(2.0, own_ts.gold / 800.0),
-                min(2.0, bb_cost / 500.0),
-                1.0 if eng.can_buyback(s) else 0.0,
-                1.0 if eng.can_remote_heal(s) else 0.0,
-                min(1.5, s.buyback_count / 3.0),
-                min(1.5, s.respawn_timer_s / 60.0),
-                allies_low_ammo,
-                min(1.5, own_ts.tech_core_income_per_10s / 120.0),
-                min(1.0, own_ts.fortress_reserve_ammo / 500.0),
-                eng.base_logistics_lambda(self.agent_team),
-            ]
-        )
-
-        # 4. Territory states (4 official RMUC 2027 territories x 3 = 12)
-        for tkey in (
-            f"{self.agent_team}_outpost_territory",
-            f"{self.enemy_team}_outpost_territory",
-            f"{self.agent_team}_base_territory",
-            f"{self.enemy_team}_base_territory",
-        ):
-            tr = eng.territories[tkey]
-            feats.extend(
-                [
-                    1.0 if tr.controller == self.agent_team else -1.0,
-                    1.0 if tr.contested else 0.0,
-                    tr.capture_progress_s / 5.0,
-                ]
-            )
-
-        # 5. Own Sentry state + Official RMUC 2027 Stance CD/Decay, 3x 15s Enhanced Budgets, OOC & 4x Respawn (28)
-        sx, sy = self._norm_xy(s.x, s.y)
-        stance_norm = STANCES.index(s.stance) / max(1.0, float(len(STANCES) - 1)) if s.stance in STANCES else 0.0
-        intent_norm = FIRE_INTENTS.index(s.fire_intent) / 2.0 if s.fire_intent in FIRE_INTENTS else 0.0
-        decay_t = float(eng.rules.get("sentry_stance_rules", {}).get("decay_threshold_s", 180.0))
-        enh_cap = float(eng.rules.get("sentry_stance_rules", {}).get("enhanced_budget_s", 15.0))
-        cd_max = float(eng.rules.get("sentry_stance_rules", {}).get("switch_cooldown_s", 5.0))
-        feats.extend(
-            [
-                sx,
-                sy,
-                s.z / 1.0,
-                s.hp / s.max_hp,
-                s.ammo / max(1.0, s.ammo_max),
-                min(1.5, s.ammo / 500.0),
-                1.0 if s.alive else 0.0,
-                1.0 if s.weakened else 0.0,
-                1.0 if es.weakened else 0.0,
-                1.0 if s.is_moving else 0.0,
-                1.0 if s.crossing_buff_timer_s > 0.0 else 0.0,
-                s.current_node_idx / max(1, self.num_nodes - 1),
-                s.target_node_idx / max(1, self.num_nodes - 1),
-                stance_norm,
-                intent_norm,
-                max(0.0, min(1.0, s.rune_attempt_progress_s / 6.5)),
-                min(1.0, self._steps_since_target_change / 15.0),
-                min(1.0, s.stance_switch_cd_s / max(1.0, cd_max)),
-                max(0.0, 1.0 - s.stance_mobile_used_s / max(1.0, decay_t)),
-                max(0.0, 1.0 - s.stance_attack_used_s / max(1.0, decay_t)),
-                max(0.0, 1.0 - s.stance_defense_used_s / max(1.0, decay_t)),
-                max(0.0, 1.0 - s.enh_mobile_used_s / max(1.0, enh_cap)),
-                max(0.0, 1.0 - s.enh_attack_used_s / max(1.0, enh_cap)),
-                max(0.0, 1.0 - s.enh_defense_used_s / max(1.0, enh_cap)),
-                1.0 if eng.is_out_of_combat(s) else 0.0,
-                1.0 if s.remote_heal_pending_s > 0.0 else 0.0,
-                1.0 if eng.is_fortress_active(self.agent_team) else 0.0,
-                1.0 if eng.is_respawn_accelerated(s) else 0.0,
-            ]
-        )
-
-        # 5b. Official Referee Infantry Levels (4 dims: 2 friendly + 2 enemy infantry level / 10.0)
-        feats.extend(
-            [
-                eng.robots[f"{self.agent_team}_infantry_1"].level / 10.0,
-                eng.robots[f"{self.agent_team}_infantry_2"].level / 10.0,
-                eng.robots[f"{self.enemy_team}_infantry_1"].level / 10.0,
-                eng.robots[f"{self.enemy_team}_infantry_2"].level / 10.0,
-            ]
-        )
-
-        # 6. Friendly teammates (3 x 10 = 30, from Referee 0x020B + 0x0003)
-        for slot in ("heavy", "infantry_1", "infantry_2"):
-            r = eng.robots[f"{self.agent_team}_{slot}"]
-            rx, ry = self._norm_xy(r.x, r.y)
-            busy = (
-                1.0
-                if (
-                    r.assembly_remaining_s > 0
-                    or r.tech_core_progress_s > 0
-                    or r.rune_attempt_progress_s > 0
-                )
-                else 0.0
-            )
-            feats.extend([rx, ry, r.hp / r.max_hp, r.ammo / r.ammo_max, 1.0 if r.alive else 0.0, busy])
-            feats.extend([1.0 if c in r.capabilities else 0.0 for c in CAP_ORDER])
-
-        # 7. Enemy POMDP Beliefs from Radar + Sentry Self LOS + Referee 0x0003 HP (4 x 16 = 64)
-        for slot in ("heavy", "infantry_1", "infantry_2", "sentry"):
-            rid = f"{self.enemy_team}_{slot}"
-            b = eng.enemy_beliefs[rid]
-            real_e = eng.robots[rid]
-            ex, ey = self._norm_xy(b.est_x, b.est_y)
-            evx, evy = self._norm_vxy(b.est_vx, b.est_vy)
-            feats.extend(
-                [
-                    ex,
-                    ey,
-                    evx,
-                    evy,
-                    min(1.0, b.dist_to_own_base / 28.0),
-                    float(np.clip(b.base_closing_speed / 4.0, -1.2, 1.2)),
-                    b.confidence,
-                    min(1.0, b.age_s / 15.0),
-                    1.0 if b.visible_now else 0.0,
-                    1.0 if b.seen_by_radar else 0.0,
-                    1.0 if b.est_alive else 0.0,
-                    b.est_hp_frac,
-                ]
-            )
-            feats.extend([1.0 if c in real_e.capabilities else 0.0 for c in CAP_ORDER])
-
-        return np.asarray(feats, dtype=np.float32)
+        return build_sentry_obs(self.engine, self.agent_team, self._steps_since_target_change)
 
     def _build_privileged_state(self, obs: np.ndarray) -> np.ndarray:
         eng = self.engine
+        own_ts = eng.teams[self.agent_team]
+        opp_ts = eng.teams[self.enemy_team]
         priv = []
+        # 4 enemy robots x 10 = 40 ground-truth privileged dims (stripped at ONNX export!)
         for slot in ("heavy", "infantry_1", "infantry_2", "sentry"):
             e = eng.robots[f"{self.enemy_team}_{slot}"]
             ex, ey = self._norm_xy(e.x, e.y)
@@ -531,12 +592,38 @@ class SentryTacticsEnv(gym.Env):
                     ex,
                     ey,
                     e.z / 1.0,
+                    e.hp / max(1.0, e.max_hp),
+                    1.0 if e.alive else 0.0,
+                    e.level / 10.0,
                     e.ammo / max(1.0, e.ammo_max),
                     min(1.0, e.tech_core_progress_s / 16.0),
-                    min(1.0, e.rune_attempt_progress_s / 6.5),
                     1.0 if e.is_moving else 0.0,
+                    1.0 if (e.fault_timer_s > 0.0 and e.fault_type != "none") else 0.0,
                 ]
             )
+        # 12 macro ground-truth privileged dims (true hit rates, hidden enemy base/outpost/TC/gold, faults, radar dropout)
+        own_faults = sum(
+            1 for r in eng.robots.values() if r.team == self.agent_team and r.fault_timer_s > 0.0 and r.fault_type != "none"
+        )
+        opp_faults = sum(
+            1 for r in eng.robots.values() if r.team == self.enemy_team and r.fault_timer_s > 0.0 and r.fault_type != "none"
+        )
+        priv.extend(
+            [
+                own_ts.team_hit_rate,
+                opp_ts.team_hit_rate,
+                own_ts.adaptive_armor_mult,
+                opp_ts.adaptive_armor_mult,
+                opp_ts.base_hp / opp_ts.base_max_hp,
+                opp_ts.outpost_hp / opp_ts.outpost_max_hp,
+                opp_ts.tech_core_level / 4.0,
+                min(2.0, opp_ts.gold / 800.0),
+                1.0 if own_ts.radar_dropout_timer_s > 0.0 else 0.0,
+                1.0 if opp_ts.radar_dropout_timer_s > 0.0 else 0.0,
+                own_faults / 3.0,
+                opp_faults / 3.0,
+            ]
+        )
         for team_key in (self.enemy_team, self.agent_team):
             play = eng.teams[team_key].active_play
             priv.extend([1.0 if p == play else 0.0 for p in self._play_names])

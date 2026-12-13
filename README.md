@@ -12,31 +12,32 @@
 sentry-rl-decision/
 ├── configs/                          # RMUC 2027 V1.0.0 规则、32 节点 6 隧道地图、战术库、赛前指令与训练超参
 │   ├── map_rmuc2027.yaml             # 28m×15m 官方 V1.0.0 精确地图（图 4-5 / 图 5-23 标定：6 隧道、制高点、六边形中央高地+装配岛）
-│   ├── rules_rmuc2027.yaml           # RMUC 2027 V1.0.0 规则（10k 基地与后勤衰减λ、6 姿态含 15s 强化、4 阵地、5.5 节步兵 Lv.1~10 经验体系等）
+│   ├── rules_rmuc2027.yaml           # RMUC 2027 V1.0.0 规则（10k 基地、6 姿态含 15s 强化、5.5 节经验等级、5.7.4 节信息/干扰波、5.1.5 节故障、24-72% 自瞄）
 │   ├── playbooks.yaml                # 11 套协同战术剧本 + 程序化随机战术配置
 │   ├── missions.yaml                 # 赛前硬性任务队列模板（开符、拆前哨、偷堡垒、纯 RL）
-│   └── train_ppo.yaml                # Recurrent Masked PPO + PFSP 真自博弈训练预设（含 v7_rmuc2027_xp_pfsp）
+│   └── train_ppo.yaml                # Recurrent Masked PPO + PFSP 真自博弈训练预设（含 v7_1_rmuc2027_strict_info_faults）
 ├── src/sentry_sim/                   # 核心仿真引擎、Gymnasium 环境、任务队列与 RL 训练器
 │   ├── map_graph.py                  # 能力标记有向图（构型差异化 Dijkstra 最短路）+ 高度感知 2D LOS
-│   ├── state.py                      # 机器人（含步兵经验/等级/底盘发射流派）、战队经济、4 阵地与 POMDP 敌情信念状态定义
-│   ├── engine.py                     # 5Hz 物理战斗/经济/经验/规则内核（1Hz 战术宏步，支持双侧真自博弈同步执行）
+│   ├── state.py                      # 机器人（含经验等级/故障状态/换血 EMA）、战队经济、信息/干扰波与双侧对称 POMDP 信念定义
+│   ├── engine.py                     # 5Hz 物理战斗/经济/经验/故障/信息波内核（1Hz 战术宏步，支持双侧真自博弈同步执行）
 │   ├── playbooks.py                  # 队友响应哨兵协同 + 敌方动态变阵/反蹲集火导演
-│   ├── gym_env.py                    # 179D POMDP 观测 + 225D 非对称 Critic 状态 + 4-Head 动作空间
+│   ├── gym_env.py                    # 189D 严格合法 POMDP 观测（红蓝共用 build_sentry_obs）+ 265D 非对称 Critic + 4-Head 动作空间
 │   ├── mission.py                    # 赛前硬指令状态机（含 GRU 隐状态热启动平滑移交）
 │   ├── visualizer.py                 # 官方 V1.0.0 建筑轮廓 + 2D 拓扑图、分镜图与 GIF 战局回放渲染器
 │   └── rl/
 │       ├── network.py                # 4-Head Recurrent Masked Actor-Critic + Deploy Actor (ONNX)
 │       ├── vec_env.py                # 16 进程 spawn 并行向量环境（含 PFSP 优先历史对手采样热更新）
-│       ├── self_play.py              # 蓝方中心对称 Ego 镜像映射 + 历史 RL 哨兵对手推理封装
+│       ├── self_play.py              # 蓝方中心对称 Ego 镜像映射 + 历史 RL 哨兵对手推理封装（共享严格信息波 POMDP）
 │       └── ppo.py                    # CleanRL 风格截断 BPTT Recurrent Masked PPO + PFSP 自博弈训练器
 ├── scripts/                          # 一键训练、画图、多模式评测、8 场景诊断、ONNX 导出与回放脚本
-├── tests/                            # 14 项完整单元测试与 RMUC 2027 V1.0.0 规则 / 经验体系 / 真自博弈镜像回归测试
+├── tests/                            # 18 项完整单元测试与 RMUC 2027 规则 / 零信息越权 / 故障抗逆 / 真自博弈回归测试
 ├── pretrained/                       # 已训练好的代表模型权重（PyTorch + 部署用 ONNX）与训练日志
-│   ├── v7_0_rmuc2027_xp_pfsp/        # 最新推荐（4.0M 步 PFSP 真自博弈 + 5.5 节步兵 Lv.1~10 经验体系 + 5.8 节控制度主胜）
-│   │   ├── best.pt                   # 3.68M 步最优权重（vs 规则基线 60 局 78.3% / CtrlDiff +619.0 / 镜像对称 ctrl_d -10.1）
-│   │   ├── latest_4m.pt              # 4.0M 步终点权重（vs 700k 早期自博弈 67.5% / CtrlDiff +625.0）
-│   │   ├── sentry_actor_v7_0_rmuc2027_xp_pfsp.onnx  # 1.28 MB 纯 Actor ONNX（hidden=192，实车部署）
+│   ├── v7_1_rmuc2027_strict_info_faults/ # 最新推荐（4.0M 步严格信息波边界 + 24-72% 自瞄 + 雷达/车辆/科技核心故障 + PFSP）
+│   │   ├── latest_4m.pt              # 4.0M 步最强权重（vs 规则 80.0% / +816.6 CtrlDiff / 16.8:4.4 K/D；纯盲打无雷达 76.7%）
+│   │   ├── best.pt                   # 1.84M 步中期峰值权重
+│   │   ├── sentry_actor_v7_1_rmuc2027_strict_info_faults.onnx # 1.29 MB 纯 Actor ONNX（189D 严格合法输入，实车部署）
 │   │   └── train_metrics.jsonl       # 完整 4.0M 步训练曲线原始指标
+│   ├── v7_0_rmuc2027_xp_pfsp/        # 历史归档版本（4.0M 步，步兵经验等级 + PFSP 真自博弈）
 │   ├── v6_0_rmuc2027_v1/             # 历史归档版本（2.0M 步，32 节点 6 隧道 + 6 姿态）
 │   ├── v5_3_pure_rmuc2027/           # 历史归档版本（旧 26 节点拓扑）
 │   └── v5_2_pure_rmuc2027/           # 历史归档对照版本
@@ -80,39 +81,42 @@ sentry-rl-decision/
 
 ## 第二部分：强化学习方法与已训练模型
 
-### 1. 算法架构：4-Head Asymmetric Recurrent Masked PPO + PFSP 真自博弈
+### 1. 算法架构：4-Head Asymmetric Recurrent Masked PPO + PFSP 真自博弈 + 严格信息波门控
 
-- **Actor（`179D` POMDP 输入 → 实车可部署 ONNX）**：`LayerNorm → MLP(256→192) → GRU(192)` → 4 个因子化动作头（总参数 `656,789`）：
-  1. `target_node (32)`：带硬性安全掩码（自动屏蔽不可达节点如 3 级台阶制高点、虚弱期锁定至三处解虚弱点、赛前禁区/过中线时间窗掩码）
-  2. `stance (6)`：`mobile / attack / defense / enh_mobile / enh_attack / enh_defense`
-  3. `fire_intent (3)`：`combat / siege / interact`
-  4. `econ_cmd (3)`：带合法性掩码的 `0x0120` 经济指令（`hold_gold / buyback / remote_heal`）
-- **Asymmetric Critic（`225D` 上帝视角状态）**：训练期引入敌方真实坐标/意图/剧本信息大幅降低策略梯度方差，部署导出 ONNX 时完全剥离。
+- **Actor（`189D` 严格合法 RMUC 2027 POMDP 输入 → 实车可部署 ONNX）**：`LayerNorm → MLP(256→192) → GRU(192)` → 4 个因子化动作头（总参数 `668,141`）：
+  - **无条件合法输入（常规链路 `0x0001/0x0003/0x0101/0x0201~0x020D` + 自身 9.5m 视线）**：自身全量状态、己方血量/坐标/等级/经济、公开领土/控制度/能量机关、以及**近 15 秒合法交火换血效率 EMA**（用于自瞄劣势推理）；
+  - **有条件信息波门控（官方 5.7.4 节）**：无雷达“信息波”或雷达掉线时，敌方机器人血量/等级/虚弱、敌方基地/前哨血量、敌方科技核心等级与金币**全部严格掩码归零**（单元测试数学验证零越权）；
+  - 4 个因子化动作头：`target_node (32, 硬掩码)` / `stance (6, 含 3×15s 强化)` / `fire_intent (3)` / `econ_cmd (3, 合法性掩码)`。
+- **Asymmetric Critic（`265D` 上帝视角状态）**：训练期引入敌方真实坐标/血量/等级/故障、双队真实命中率与剧本信息降低方差，部署导出 ONNX 时完全剥离。
 - **双侧同步 Ego 镜像 + PFSP 优先历史自博弈（Prioritized Fictitious Self-Play）**：
-  - 蓝方 RL 哨兵与红方在同一引擎 tick 内同步执行（跳过蓝方规则导演对哨兵的覆写），并通过 `(idx + 16) % 32` 完成 32 节点 180° 中心对称 Ego 映射；
-  - 对手池保留最近 10 代历史快照，按 $p_i \propto (1 - w_i)^2 + 0.08$ 优先抽样最克制当前策略的历史对手（兼顾最新快照权重加成），训练 400 万步持续进化。
+  - 红蓝双方完全共用同一个 `build_sentry_obs`（双侧对称承受雷达误差、误报幽灵点、断联、信息波/干扰波对抗、24–72% 队伍级自瞄差距与 5.1.5 节硬件故障）；
+  - 对手池保留最近 10 代历史快照，按 $p_i \propto (1 - w_i)^2 + 0.08$ 优先抽样最克制当前策略的历史强敌，训练 400 万步持续进化。
 
-### 2. 已训练模型实测效果（最新推荐：`pretrained/v7_0_rmuc2027_xp_pfsp`）
+### 2. 已训练模型实测效果（最新推荐：`pretrained/v7_1_rmuc2027_strict_info_faults/latest_4m.pt`）
 
-训练 400 万步（16 并行进程 + RTX 4060 CUDA，10 代 PFSP 真自博弈池，官方 5.5 节步兵 Lv.1~10 经验体系 + 5.8 节控制度主胜），多维度独立评测结果：
+训练 400 万步（16 并行进程 + RTX 4060 CUDA，10 代 PFSP 真自博弈池），全量多维度 + 专项实战逆风压测结果：
 
-| 对抗 / 任务模式（全 7 分钟完整局，`v7.0`） | 局数 | 胜率 | 控制度差 | 哨兵 K / D | 强化攻 / 强化防用时 |
+| 对抗 / 逆风压测场景（全 7 分钟完整局，`v7.1 latest_4m.pt`） | 局数 | 胜率 | 控制度差 | 哨兵 K / D | 姿态自适应（防 / 强化防） |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Pure RL (`best.pt`, 3.68M) vs 规则基线哨兵** | `60` | **`78.3%`** | **`+619.0`** | **`13.0 / 5.3`** | `15.0s / 7.4s` |
-| **Pure RL (`latest_4m.pt`, 4.0M) vs 规则基线哨兵** | `60` | `68.3%` | `+578.2` | `12.7 / 4.5` | `13.5s / 10.8s` |
-| **镜像对称自博弈 (`best.pt` vs `best.pt`)** | `40` | `57.5%` | **`-10.1`** | `12.5 / 6.9` | **`15.0s / 13.9s`** |
-| **自博弈进化验证 (`4.0M` vs `700k` 早期 RL)** | `40` | **`67.5%`** | **`+625.0`** | `11.0 / 5.8` | `14.7s / 13.3s` |
-| **自博弈进化验证 (`3.68M` vs `1.71M` 中期 RL)** | `40` | **`70.0%`** | **`+451.3`** | `10.2 / 6.8` | `15.0s / 10.4s` |
-| 赛前指令：`small_rune_then_outpost` → RL 接管 | `25` | **`72.0%`** | **`+594.0`** | `11.2 / 5.0` | 开符 `0.72` / 拆前哨 `0.88` |
-| 赛前指令：`fortress_breach_opening` → RL 接管 | `25` | **`72.0%`** | **`+644.1`** | `11.8 / 5.8` | 拆前哨 `0.84` |
-| 赛前指令：`opening_outpost_blitz` → RL 接管 | `25` | `64.0%` | `+471.4` | `11.4 / 5.9` | 拆前哨 `0.80` |
+| **Pure RL (`latest_4m.pt`, 4.0M) vs 规则基线** | `60` | **`80.0%`** | **`+816.6`** | **`16.8 / 4.4`** | `1.5% / 2.8s`（75% 控制度胜） |
+| **镜像对称自博弈 (`4.0M` vs `4.0M`)** | `40` | `55.0%` | `+43.2` | `10.9 / 4.7` | `1.1% / 6.1s`（基地互拆 10:11） |
+| **自博弈进化验证 (`4.0M` vs `700k` 早期 RL)** | `40` | **`75.0%`** | **`+604.3`** | `12.7 / 6.1` | `2.9% / 5.3s` |
+| **盲打极限：完全无雷达 + 无信息波（敌方强雷达+信息波）** | `30` | **`76.7%`** | **`+748.9`** | **`16.4 / 4.1`** | 零退化，纯靠常规链路+LOS 盲打 |
+| **故障假雷达：弱雷达大跳变误报 + 假偷家幽灵点 + 无信息波** | `30` | **`80.0%`** | **`+591.4`** | `14.7 / 4.9` | 免疫假警报（基地仅被拆 1/30） |
+| **满配情报：强雷达 + 稳定信息波** | `30` | **`83.3%`** | **`+627.4`** | `15.6 / 4.6` | 无缝吃满全图血量/等级情报 |
+| **自瞄极度劣势：`我方 30% vs 敌方 65%`（2.17×火力差，无信息波）** | `30` | `10.0%` | **`+48.1`** | `6.2 / 6.5` | **防御暴涨 11×（`6.7%`）、强化防 `11.4s`!** |
+| **自瞄优势：`我方 65% vs 敌方 30%`（无信息波）** | `30` | **`100.0%`** | **`+1062.0`** | **`22.9 / 1.7`** | `0.6% / 1.5s`（全火力滚雪球） |
+| **双重硬件重创：`t=50s` 步兵永久掉线（3v4）+ 重装科技核心损坏（Lv.0）** | `30` | **`73.3%`** | **`+461.2`** | **`15.3 / 4.9`** | **防御翻 3 倍（`4.8%`）、强化防 `8.8s`!** |
+| 赛前指令：`small_rune_then_outpost` → RL 接管 | `25` | **`84.0%`** | **`+772.3`** | `14.0 / 4.0` | 开符 `0.80` / 拆前哨 `1.04` |
+| 赛前指令：`fortress_breach_opening` → RL 接管 | `25` | **`84.0%`** | **`+755.5`** | `14.9 / 4.8` | 拆前哨 `0.84` |
+| 赛前指令：`opening_outpost_blitz` → RL 接管 | `25` | **`80.0%`** | **`+803.4`** | `14.9 / 4.9` | 拆前哨 `0.64` |
 
-- **真自博弈行为涌现**：对抗普通规则对手时哨兵只需 `4.1%` 普通防御与 `7.4s` 强化防御；而面对**同等强度的镜像 RL 哨兵**时，哨兵自动把防御姿态翻倍至 `10.3%~11.4%`、将 `enh_defense`（99% 减伤）几乎打满到 **`13.9s / 15.0s`**，且 **68%~70% 的胜局由官方控制度决胜**（符合 RMUC 2027 真实高血量基地生态）。
-- **雷达偷家拦截压测（20 次）**：提前回防拦截率 **`100.0%`**，45 秒强攻基地存活率 **`100.0%`**（20/20 零掉血守住，剩余 `3000 / 3000`）。
+- **GRU 自主识破自瞄劣势**：在完全没有信息波、也不告知对方命中率的前提下，面对 `65%` 顶尖自瞄队（`2.17×` 火力 + 5.2 节自适应装甲），GRU 仅凭前 1~2 波换血 EMA 自动将**防御姿态提升 11 倍**（`0.6% → 6.7%`）、将 **`enh_defense`（99% 减伤）提升 7.6 倍**（`1.5s → 11.4s / 15s`），甚至在全场火力碾压下依然帮队伍打出 **`+48.1` 控制度领先**！
+- **同一权重无缝覆盖所有雷达等级**：无雷达无信息波 `76.7%` → 故障假雷达 `80.0%` → 强雷达+稳定信息波 `83.3%`；雷达偷家拦截压测（20 次）保持 **`100.0%` 零掉血守住**（`3000 / 3000`）。
 
-![v7.0 Training Curve](docs/images/v7_0_rmuc2027_xp_pfsp_training_curve.png)
+![v7.1 Training Curve](docs/images/v7_1_rmuc2027_strict_info_faults_training_curve.png)
 
-![v7.0 8-Scenario Tactical Brain Showcase](docs/images/v7_0_tactical_scenarios_showcase.png)
+![v7.1 8-Scenario Tactical Brain Showcase](docs/images/v7_1_tactical_scenarios_showcase.png)
 
 ---
 
@@ -130,7 +134,7 @@ pip install torch numpy pyyaml gymnasium matplotlib pytest onnx
 ### 2. 运行测试与地图检查
 
 ```bash
-# 运行全部 14 项单元测试与 RMUC 2027 V1.0.0 官方规则 / 经验体系 / 真自博弈回归测试
+# 运行全部 18 项单元测试与 RMUC 2027 V1.0.0 官方规则 / 零信息越权 / 故障抗逆 / 真自博弈回归测试
 pytest -v
 
 # 生成 32 节点官方 V1.0.0 地图拓扑与多构型最短路对比
@@ -140,22 +144,22 @@ python scripts/inspect_arena.py
 ### 3. 直接评测预训练模型 / 导出 ONNX
 
 ```bash
-# 使用仓库自带的最新 v7.0 预训练模型跑 25 局全套评测 + 偷家压测 + 买活探针
-python scripts/eval_v2.py --checkpoint pretrained/v7_0_rmuc2027_xp_pfsp/best.pt --episodes 25 --device cpu
+# 使用仓库自带的最新 v7.1 预训练模型跑 25 局全套评测 + 偷家压测 + 买活探针
+python scripts/eval_v2.py --checkpoint pretrained/v7_1_rmuc2027_strict_info_faults/latest_4m.pt --episodes 25 --device cpu
 
 # 生成 8 场景战术大脑诊断海报
-python scripts/scenario_showcase.py --checkpoint pretrained/v7_0_rmuc2027_xp_pfsp/best.pt --out artifacts/showcase.png --device cpu
+python scripts/scenario_showcase.py --checkpoint pretrained/v7_1_rmuc2027_strict_info_faults/latest_4m.pt --out artifacts/showcase.png --device cpu
 
-# 导出实车部署用 Actor-only ONNX
-python scripts/export_onnx.py --checkpoint pretrained/v7_0_rmuc2027_xp_pfsp/best.pt --out artifacts/sentry_actor.onnx
+# 导出实车部署用 Actor-only ONNX（189D 严格合法输入）
+python scripts/export_onnx.py --checkpoint pretrained/v7_1_rmuc2027_strict_info_faults/latest_4m.pt --out artifacts/sentry_actor.onnx
 ```
 
 ### 4. 从零启动自博弈训练
 
 ```bash
-# 400 万步 16 进程 + GPU PFSP 真自博弈训练（官方 RMUC 2027 V1.0.0 + 步兵经验等级体系）
-python scripts/train_ppo.py --preset v7_rmuc2027_xp_pfsp --num-envs 16 --device auto
+# 400 万步 16 进程 + GPU PFSP 真自博弈训练（官方 RMUC 2027 V1.0.0 严格信息波 + 故障抗逆版）
+python scripts/train_ppo.py --preset v7_1_rmuc2027_strict_info_faults --num-envs 16 --device auto
 
 # 绘制训练曲线
-python scripts/plot_training.py --metrics checkpoints/v7_0_rmuc2027_xp_pfsp/train_metrics.jsonl --out artifacts/training_curve.png
+python scripts/plot_training.py --metrics checkpoints/v7_1_rmuc2027_strict_info_faults/train_metrics.jsonl --out artifacts/training_curve.png
 ```

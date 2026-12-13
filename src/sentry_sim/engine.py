@@ -38,6 +38,11 @@ class ScenarioConfig:
     blue_skill_tier: str = "medium"
     red_initial_play: Optional[str] = None
     blue_initial_play: Optional[str] = None
+    red_hit_rate: Optional[float] = None          # Override team-correlated auto-aim hit rate [0.20, 0.75]
+    blue_hit_rate: Optional[float] = None
+    red_info_wave_profile: Optional[str] = None   # Override Sec 5.7.4 Info Wave ("none"/"intermittent"/"stable")
+    blue_info_wave_profile: Optional[str] = None
+    disable_random_faults: bool = False           # Disable random radar/robot faults for clean deterministic tests
     fixed_sentry_ammo: Optional[float] = None  # None -> randomized [350, 650]; set 500.0 for deterministic eval
     start_mode: str = "full_match"   # "full_match" or "midgame_snapshot"
     start_time_s: float = 0.0
@@ -82,8 +87,9 @@ class RMUC2027Engine:
 
         self._dart_queue: List[Tuple[float, str]] = []
         self._rune_claimed_windows: set = set()
-        self.enemy_beliefs: Dict[str, EnemyBelief] = {}
-        self._delayed_sightings: List[Tuple[float, str, float, float, float, bool, bool]] = []
+        self.enemy_beliefs_by_team: Dict[str, Dict[str, EnemyBelief]] = {"red": {}, "blue": {}}
+        self.enemy_beliefs: Dict[str, EnemyBelief] = self.enemy_beliefs_by_team[self.agent_team]
+        self._delayed_sightings_by_team: Dict[str, List[Tuple[float, str, float, float, bool]]] = {"red": [], "blue": []}
 
         self.step_events: List[str] = []
         self.active_combat_lines: List[ActiveCombatLine] = []
@@ -142,14 +148,17 @@ class RMUC2027Engine:
         self.step_events = []
         self.active_combat_lines = []
         self._rune_claimed_windows = set()
-        self._delayed_sightings = []
+        self._delayed_sightings_by_team = {"red": [], "blue": []}
 
-        # 1. Initialize Teams
+        # 1. Initialize Teams (with Team-Correlated Auto-Aim Hit Rate, Info/Jam Waves & Radar Dropout)
         self.teams = {}
         ec = self.rules.get("economy", {})
         st = self.rules["structures"]
         tc = self.rules["tech_core"]
-        cap_probs = np.asarray(tc.get("team_cap_level_probs", [0.05, 0.10, 0.35, 0.38, 0.12]), dtype=float)
+        aa_cfg = self.rules.get("auto_aim", {})
+        em_cfg = self.rules.get("radar_em_waves", {})
+        rf_cfg = self.rules.get("radar_faults", {})
+        cap_probs = np.asarray(tc.get("team_cap_level_probs", [0.10, 0.14, 0.34, 0.32, 0.10]), dtype=float)
         cap_probs /= cap_probs.sum()
         spd_lo, spd_hi = tc.get("team_speed_scale_range", [0.75, 1.45])
         for team in ("red", "blue"):
@@ -166,6 +175,45 @@ class RMUC2027Engine:
 
             cap_lvl = int(self.rng.choice(np.arange(len(cap_probs)), p=cap_probs))
             tc_spd = float(self.rng.uniform(float(spd_lo), float(spd_hi)))
+
+            # Team-correlated auto-aim hit rate (typical ~30%, solid ~45%, elite 52-72%)
+            hr_override = self.scenario.red_hit_rate if team == "red" else self.scenario.blue_hit_rate
+            if hr_override is not None:
+                team_hr = float(hr_override)
+            elif "team_hit_rate_tiers" in aa_cfg:
+                hr_tier = self._sample_weighted_profile(aa_cfg["team_hit_rate_tiers"])
+                h_lo, h_hi = aa_cfg["team_hit_rate_tiers"][hr_tier]["range"]
+                team_hr = float(self.rng.uniform(float(h_lo), float(h_hi)))
+            else:
+                team_hr = 0.40
+
+            # Official RMUC 2027 Sec 5.7.4 Info Wave profile (requires online radar hardware!)
+            iw_override = self.scenario.red_info_wave_profile if team == "red" else self.scenario.blue_info_wave_profile
+            if radar_name == "offline":
+                iw_name = "none"
+                iw_prob = 0.0
+            elif iw_override is not None and iw_override in em_cfg.get("info_wave_profiles", {}):
+                iw_name = iw_override
+                iw_prob = float(em_cfg["info_wave_profiles"][iw_name]["decode_prob"])
+            elif "info_wave_profiles" in em_cfg:
+                iw_name = self._sample_weighted_profile(em_cfg["info_wave_profiles"])
+                iw_prob = float(em_cfg["info_wave_profiles"][iw_name]["decode_prob"])
+            else:
+                iw_name = "none"
+                iw_prob = 0.0
+
+            # Optional mid-match radar crash/dropout
+            drop_t, drop_dur = -1.0, 0.0
+            if (
+                not self.scenario.disable_random_faults
+                and rf_cfg.get("enabled", True)
+                and float(rprof["coverage_prob"]) > 0.0
+                and self.rng.random() < float(rf_cfg.get("midgame_dropout_prob", 0.16))
+            ):
+                dt_lo, dt_hi = rf_cfg.get("midgame_dropout_time_range_s", [60.0, 300.0])
+                dd_lo, dd_hi = rf_cfg.get("midgame_dropout_dur_range_s", [60.0, 240.0])
+                drop_t = float(self.rng.uniform(float(dt_lo), float(dt_hi)))
+                drop_dur = float(self.rng.uniform(float(dd_lo), float(dd_hi)))
 
             self.teams[team] = TeamState(
                 team=team,
@@ -196,6 +244,15 @@ class RMUC2027Engine:
                 radar_double_vuln_bonus=float(rprof.get("double_vuln_bonus", 0.15)),
                 radar_double_vuln_mult=1.0 + float(rprof.get("double_vuln_bonus", 0.15)),
                 radar_next_trigger_s=float(self.rng.uniform(45.0, 95.0)),
+                radar_dropout_t=drop_t,
+                radar_dropout_dur_s=drop_dur,
+                info_wave_profile=iw_name,
+                info_wave_decode_prob=iw_prob,
+                info_wave_last_t=-99.0,
+                jam_wave_level=1,
+                team_hit_rate=team_hr,
+                adaptive_armor_mult=1.0,
+                adaptive_armor_next_t=float(aa_cfg.get("adaptive_armor_interval_s", 60.0)),
                 ally_coop_rate=float(self.rng.uniform(*self.rules["domain_randomization"].get("ally_coop_rate_range", [0.25, 0.90]))),
             )
 
@@ -213,16 +270,18 @@ class RMUC2027Engine:
                 buff_node_indices=(b0, b1),
             )
 
-        # 3. Initialize 4v4 Ground Robots with chassis configs, archetypes & DR
+        # 3. Initialize 4v4 Ground Robots with Team-Correlated Auto-Aim Hit Rate & DR
         self.robots = {}
         dr = self.rules["domain_randomization"]
-        tier_dps_bias = {"weak": 0.84, "medium": 1.00, "strong": 1.18}
         tier_spd_bias = {"weak": 0.93, "medium": 1.00, "strong": 1.07}
+        base_hr = float(aa_cfg.get("baseline_hit_rate", 0.40))
+        hr_j_lo, hr_j_hi = aa_cfg.get("per_robot_jitter", [0.90, 1.10])
 
         for team in ("red", "blue"):
             tier = self.scenario.red_skill_tier if team == "red" else self.scenario.blue_skill_tier
             inf_cfgs = self.scenario.red_infantry_configs if team == "red" else self.scenario.blue_infantry_configs
             sentry_cfg = self.scenario.red_sentry_config if team == "red" else self.scenario.blue_sentry_config
+            team_hr = self.teams[team].team_hit_rate
 
             slot_specs = [
                 ("heavy", "heavy", "standard", "OWN_BASE"),
@@ -237,7 +296,8 @@ class RMUC2027Engine:
                 node = self.graph.nodes[spawn_idx]
 
                 spd_jitter = float(self.rng.uniform(*dr["speed_scale"])) * tier_spd_bias[tier]
-                dps_jitter = float(self.rng.uniform(*dr["dps_scale"])) * tier_dps_bias[tier]
+                robot_hr = float(np.clip(team_hr * self.rng.uniform(float(hr_j_lo), float(hr_j_hi)), 0.16, 0.80))
+                dps_jitter = robot_hr / max(0.05, base_hr)
                 asm_scale = float(self.rng.uniform(*dr["assembly_time_scale"]))
 
                 arch = str(self.rng.choice(ARCHETYPES))
@@ -283,6 +343,7 @@ class RMUC2027Engine:
                     xp=0.0,
                     chassis_priority=ch_prio,
                     shooter_priority=sh_prio,
+                    hit_rate=robot_hr,
                     base_speed_scale=spd_jitter,
                     base_dps_scale=dps_jitter,
                     chassis_hp_mult=float(cc["hp_mult"]),
@@ -327,30 +388,59 @@ class RMUC2027Engine:
         # 6. Schedule remaining Dart Salvo windows
         self._schedule_darts()
 
-        # 7. Initialize Fog-of-War beliefs for Sentry agent
-        self.enemy_beliefs = {}
-        own_base_node = self.graph.nodes[self.graph.resolve_anchor(self.agent_team, "OWN_BASE")]
-        for rid, r in self.robots.items():
-            if r.team == self.enemy_team:
-                enemy_base = self.graph.nodes[self.graph.resolve_anchor(self.enemy_team, "OWN_BASE")]
-                d_base = math.hypot(enemy_base.x - own_base_node.x, enemy_base.y - own_base_node.y)
-                self.enemy_beliefs[rid] = EnemyBelief(
-                    robot_id=rid,
-                    slot=r.slot,
-                    chassis_config=r.chassis_config,
-                    visible_now=False,
-                    est_x=enemy_base.x,
-                    est_y=enemy_base.y,
-                    prev_est_x=enemy_base.x,
-                    prev_est_y=enemy_base.y,
-                    dist_to_own_base=d_base,
-                    base_closing_speed=0.0,
-                    last_sighting_t=self.t - 15.0,
-                    est_hp_frac=1.0,
-                    est_alive=True,
-                    age_s=15.0,
-                    confidence=0.0,
-                )
+        # 6b. Schedule optional Official Sec 5.1.5 mid-match hardware/module fault on 1 random non-Sentry robot
+        rf_mod = self.rules.get("robot_faults", {})
+        if (
+            not self.scenario.disable_random_faults
+            and rf_mod.get("enabled", True)
+            and self.rng.random() < float(rf_mod.get("match_fault_prob", 0.24))
+        ):
+            candidates = [r for r in self.robots.values() if r.robot_class != "sentry"]
+            victim = candidates[int(self.rng.integers(0, len(candidates)))]
+            tw = rf_mod.get("type_weights", {"main_offline": 0.55, "shooter_locked": 0.25, "loc_offline": 0.20})
+            ftypes = list(tw.keys())
+            fprobs = np.asarray([float(tw[k]) for k in ftypes], dtype=float)
+            fprobs /= fprobs.sum()
+            ftype = str(self.rng.choice(ftypes, p=fprobs))
+            t_lo, t_hi = rf_mod.get("trigger_time_range_s", [35.0, 280.0])
+            d_lo, d_hi = rf_mod.get(f"{ftype}_dur_range_s", [90.0, 300.0])
+            victim.scheduled_fault_t = max(self.t + 5.0, float(self.rng.uniform(float(t_lo), float(t_hi))))
+            victim.scheduled_fault_type = ftype
+            victim.scheduled_fault_dur_s = float(self.rng.uniform(float(d_lo), float(d_hi)))
+
+        # 7. Initialize Symmetric Fog-of-War & Info-Wave Beliefs for BOTH Teams (100% Fair Self-Play!)
+        self.enemy_beliefs_by_team = {"red": {}, "blue": {}}
+        for team in ("red", "blue"):
+            opp = "blue" if team == "red" else "red"
+            own_base_node = self.graph.nodes[self.graph.resolve_anchor(team, "OWN_BASE")]
+            enemy_base = self.graph.nodes[self.graph.resolve_anchor(opp, "OWN_BASE")]
+            d_base = math.hypot(enemy_base.x - own_base_node.x, enemy_base.y - own_base_node.y)
+            for rid, r in self.robots.items():
+                if r.team == opp:
+                    self.enemy_beliefs_by_team[team][rid] = EnemyBelief(
+                        robot_id=rid,
+                        slot=r.slot,
+                        chassis_config=r.chassis_config,
+                        visible_now=False,
+                        seen_by_radar=False,
+                        seen_by_info_wave=False,
+                        has_hp_info=False,
+                        est_x=enemy_base.x,
+                        est_y=enemy_base.y,
+                        prev_est_x=enemy_base.x,
+                        prev_est_y=enemy_base.y,
+                        dist_to_own_base=d_base,
+                        base_closing_speed=0.0,
+                        last_sighting_t=self.t - 15.0,
+                        est_hp_frac=0.0,
+                        est_alive=False,
+                        est_weakened=False,
+                        est_ammo_frac=0.0,
+                        est_level=0,
+                        age_s=15.0,
+                        confidence=0.0,
+                    )
+        self.enemy_beliefs = self.enemy_beliefs_by_team[self.agent_team]
         self._update_sentry_beliefs(0.0)
 
         if self.record_replay:
@@ -772,11 +862,23 @@ class RMUC2027Engine:
         mins = max(1, math.ceil(max(1.0, self.t) / 60.0))
         return float(ec.get("remote_heal_base_cost", 50.0)) + float(mins * float(ec.get("remote_heal_min_step_cost", 20.0)))
 
+    def is_radar_online(self, team: str) -> bool:
+        ts = self.teams[team]
+        return ts.radar_coverage > 0.0 and ts.radar_dropout_timer_s <= 0.0
+
+    def is_info_wave_fresh(self, team: str) -> bool:
+        """Official RMUC 2027 Sec 5.7.4: True ONLY when radar Info Wave was decoded recently."""
+        ts = self.teams[team]
+        if not self.is_radar_online(team):
+            return False
+        timeout = float(self.rules.get("radar_em_waves", {}).get("info_wave_fresh_timeout_s", 4.5))
+        return (self.t - ts.info_wave_last_t) <= timeout
+
     def can_buyback(self, r: RobotState) -> bool:
         ec = self.rules.get("economy", {})
         if not ec.get("enabled", True):
             return False
-        if r.alive:
+        if r.alive or r.fault_type == "main_offline":
             return False
         return self.teams[r.team].gold >= self.buyback_cost_for(r)
 
@@ -785,7 +887,7 @@ class RMUC2027Engine:
         ec = self.rules.get("economy", {})
         if not ec.get("enabled", True):
             return False
-        if not r.alive or r.weakened or not self.is_out_of_combat(r):
+        if not r.alive or r.weakened or r.fault_type == "main_offline" or not self.is_out_of_combat(r):
             return False
         if r.remote_heal_pending_s > 0.0:
             return False
@@ -1001,6 +1103,7 @@ class RMUC2027Engine:
             if ts.tech_core_cooldown_s > 0.0:
                 ts.tech_core_cooldown_s = max(0.0, ts.tech_core_cooldown_s - dt)
 
+        self._tick_faults_and_waves(dt)
         self._tick_economy(dt)
         self._tick_radar_double_vuln()
         self._tick_darts()
@@ -1024,6 +1127,75 @@ class RMUC2027Engine:
             )
 
         self._check_termination()
+
+    def _tick_faults_and_waves(self, dt: float) -> None:
+        """Tick Sec 5.1.5 hardware/module faults, Sec 5.7.4 radar dropout & jam waves, Sec 5.2 adaptive armor, and trade EMAs."""
+        em_cfg = self.rules.get("radar_em_waves", {})
+        aa_cfg = self.rules.get("auto_aim", {})
+        jam_max = int(em_cfg.get("jam_wave_max_level", 3))
+        jam_probs = em_cfg.get("jam_escalate_prob_per_s", {})
+        ema_decay = math.exp(-dt / 15.0)
+
+        for team in ("red", "blue"):
+            ts = self.teams[team]
+            opp_ts = self.teams["blue" if team == "red" else "red"]
+            ts.team_hp_loss_ema *= ema_decay
+
+            # Mid-match radar dropout trigger & decay
+            if ts.radar_dropout_t >= 0.0 and self.t >= ts.radar_dropout_t:
+                ts.radar_dropout_timer_s = ts.radar_dropout_dur_s
+                ts.radar_dropout_t = -1.0
+                ts.radar_double_vuln_timer_s = 0.0
+                self.step_events.append(
+                    f"[{self.t:.0f}s] {team.upper()} 雷达突发掉线故障 ({ts.radar_dropout_dur_s:.0f}s)!"
+                )
+            if ts.radar_dropout_timer_s > 0.0:
+                ts.radar_dropout_timer_s = max(0.0, ts.radar_dropout_timer_s - dt)
+
+            # Official Sec 5.7.4: Radar decodes opponent Jam Wave key -> escalates opponent's Jam Wave difficulty
+            if self.is_radar_online(team) and opp_ts.jam_wave_level < jam_max:
+                p_esc = float(jam_probs.get(ts.radar_profile, 0.0)) * dt
+                if p_esc > 0.0 and self.rng.random() < p_esc:
+                    opp_ts.jam_wave_level += 1
+                    self.step_events.append(
+                        f"[{self.t:.0f}s] {team.upper()} 雷达解析干扰波成功，对方干扰波升至 Lv.{opp_ts.jam_wave_level}!"
+                    )
+
+            # Official Sec 5.2 Adaptive Armor: every 60s, relative accuracy shifts reinforced armor damage multiplier
+            if aa_cfg.get("adaptive_armor_enabled", True) and self.t >= ts.adaptive_armor_next_t:
+                interval = float(aa_cfg.get("adaptive_armor_interval_s", 60.0))
+                ts.adaptive_armor_next_t += interval
+                ratio = ts.team_hit_rate / max(0.10, opp_ts.team_hit_rate)
+                # Higher own relative hit rate -> larger reinforced area (0.5x) -> lower incoming damage mult
+                raw_mult = 1.0 - 0.16 * math.log(max(0.35, min(2.8, ratio)))
+                lo_m = float(aa_cfg.get("adaptive_armor_min_mult", 0.82))
+                hi_m = float(aa_cfg.get("adaptive_armor_max_mult", 1.18))
+                ts.adaptive_armor_mult = float(np.clip(raw_mult, lo_m, hi_m))
+
+        # Official Sec 5.1.5 mid-match robot faults + rolling 15s combat trade EMA decay
+        for r in self.robots.values():
+            r.dps_dealt_ema *= ema_decay
+            r.dps_taken_ema *= ema_decay
+
+            if r.scheduled_fault_t >= 0.0 and self.t >= r.scheduled_fault_t:
+                r.fault_type = r.scheduled_fault_type
+                r.fault_timer_s = r.scheduled_fault_dur_s
+                r.scheduled_fault_t = -1.0
+                r.tech_core_progress_s = 0.0
+                r.rune_attempt_progress_s = 0.0
+                flabel = {
+                    "main_offline": "主控异常离线 (断电扣血停复活)",
+                    "shooter_locked": "测速模块离线 (发射机构锁定)",
+                    "loc_offline": "定位模块离线 (雷达永久精准易伤)",
+                }.get(r.fault_type, r.fault_type)
+                self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 突发故障: {flabel} ({r.fault_timer_s:.0f}s)!")
+
+            if r.fault_timer_s > 0.0:
+                r.fault_timer_s = max(0.0, r.fault_timer_s - dt)
+                if r.fault_timer_s <= 0.0:
+                    old_f = r.fault_type
+                    r.fault_type = "none"
+                    self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 故障恢复 ({old_f})!")
 
     def _tick_economy(self, dt: float) -> None:
         """Official RMUC periodic base gold + Tech Core /10s natural income + prudent bot buyback."""
@@ -1123,6 +1295,13 @@ class RMUC2027Engine:
         for team in ("red", "blue"):
             ts = self.teams[team]
             opp = "blue" if team == "red" else "red"
+            opp_ts = self.teams[opp]
+            if not self.is_radar_online(team):
+                continue
+            # Official RMUC 2027 p.115: when our jam wave difficulty > opponent's, our radar CANNOT accumulate/trigger vuln!
+            # (Note: opp_ts.jam_wave_level is difficulty of opponent's jammer; ts.jam_wave_level is difficulty WE face!)
+            if ts.jam_wave_level > opp_ts.jam_wave_level:
+                continue
             if ts.radar_double_vuln_charges <= 0 or ts.radar_double_vuln_timer_s > 0.0:
                 continue
             if self.t < ts.radar_next_trigger_s:
@@ -1231,6 +1410,24 @@ class RMUC2027Engine:
                 heal_frac = float(ec.get("remote_heal_hp_frac", 0.60)) * lam
                 r.hp = min(r.max_hp, r.hp + r.max_hp * heal_frac)
                 self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 远程回血生效 (+{heal_frac*100:.0f}% HP)!")
+
+        # Official Table 5-4 Main Control Offline: chassis/gimbal/shooter powered down, -5% maxHP/s to 0, respawn bar frozen!
+        if r.fault_type == "main_offline" and r.fault_timer_s > 0.0:
+            r.is_moving = False
+            r.edge_u_idx = None
+            r.edge_v_idx = None
+            r.tech_core_progress_s = 0.0
+            r.rune_attempt_progress_s = 0.0
+            r.remote_heal_pending_s = 0.0
+            if r.alive:
+                drain = 0.05 * r.max_hp * dt
+                r.hp = max(0.0, r.hp - drain)
+                ts.team_hp_loss_ema += drain / max(1e-3, dt) * (dt / 15.0)
+                if r.hp <= 0.0:
+                    r.alive = False
+                    r.deaths += 1
+                    r.respawn_timer_s = max(r.respawn_timer_s, 15.0)
+            return
 
         if not r.alive:
             accel = float(sr.get("respawn_accel_mult", 4.0)) if self.is_respawn_accelerated(r) else 1.0
@@ -1490,11 +1687,19 @@ class RMUC2027Engine:
             if r.tech_core_progress_s >= req_time:
                 r.tech_core_progress_s = 0.0
                 r.tech_core_dmg_taken_window = 0.0
-                fail_table = [float(x) for x in tc.get("level_fail_probs", [0.02, 0.06, 0.14, 0.28])]
+                fail_table = [float(x) for x in tc.get("level_fail_probs", [0.08, 0.16, 0.28, 0.42])]
                 fail_p = fail_table[min(lvl_idx, len(fail_table) - 1)]
                 if self.rng.random() < fail_p:
                     ts.tech_core_cooldown_s = float(tc.get("retry_cooldown_s", 10.0))
-                    self.step_events.append(f"[{self.t:.0f}s] {r.team.upper()} 重装装配科技核心 Lv.{lvl_idx+1} 失误重试")
+                    mech_dmg_p = float(tc.get("mech_damage_prob_on_fail", 0.22))
+                    if (not self.scenario.disable_random_faults) and self.rng.random() < mech_dmg_p:
+                        r.heavy_mech_damaged = True
+                        ts.tech_core_cap_level = ts.tech_core_level
+                        self.step_events.append(
+                            f"[{self.t:.0f}s] {r.team.upper()} 重装装配科技核心 Lv.{lvl_idx+1} 碰撞损毁机构 (科技核心锁死于 Lv.{ts.tech_core_level})!"
+                        )
+                    else:
+                        self.step_events.append(f"[{self.t:.0f}s] {r.team.upper()} 重装装配科技核心 Lv.{lvl_idx+1} 失误重试")
                 else:
                     ts.tech_core_level += 1
                     r.assembly_invuln_used_s = 0.0  # Official Sec 5.6.4.7: resets to 0 on new highest tier!
@@ -1613,19 +1818,25 @@ class RMUC2027Engine:
         if r.robot_class == "heavy" and not r.heavy_42mm_unlocked and self.t < 180.0:
             max_def = max(max_def, float(self.rules["robot_classes"]["heavy"].get("early_def_bonus", 0.50)))
 
-        # Non-stacking MAX across all vulnerability sources (Sec 5.6.4.1)
+        # Non-stacking MAX across all vulnerability sources (Sec 5.6.4.1 & Sec 5.7.4 Jam Wave suppression)
         max_vuln = 0.0
         if r.robot_class == "sentry":
             _, _, s_def, s_vuln, _ = self._sentry_stance_stats(r)
             max_def = max(max_def, s_def)
             max_vuln = max(max_vuln, s_vuln)
-        if opp_ts.radar_double_vuln_timer_s > 0.0:
+        opp_radar_can_vuln = self.is_radar_online(opp_ts.team) and (opp_ts.jam_wave_level <= ts.jam_wave_level)
+        if opp_radar_can_vuln and opp_ts.radar_double_vuln_timer_s > 0.0:
             max_vuln = max(max_vuln, opp_ts.radar_double_vuln_bonus)
+        # Official Sec 5.1.5.4: positioning module offline -> enemy radar marks ALWAYS accurate (+20% vuln!)
+        if opp_radar_can_vuln and r.fault_type == "loc_offline" and r.fault_timer_s > 0.0:
+            max_vuln = max(max_vuln, 0.20)
         if self.is_breaching_enemy_fortress(r):
             max_vuln = max(max_vuln, float(self.rules["structures"].get("fortress_breach_enemy_vuln", 1.00)))
 
-        # Official formula: damage * (1 - max_def + max_vuln), floor 0.01 for Enhanced Defense 99% DR!
+        # Official formula: damage * (1 - max_def + max_vuln) * Sec 5.2 adaptive_armor_mult, floor 0.01 for Enh Def 99% DR!
         mult = max(0.01, 1.0 - max_def + max_vuln)
+        if self.rules.get("auto_aim", {}).get("adaptive_armor_enabled", True):
+            mult = max(0.01, mult * ts.adaptive_armor_mult)
         if r.edge_type == "tunnel":
             mult *= float(self.rules["combat"]["tunnel_cover_mult"])
         if r.is_moving:
@@ -1689,7 +1900,8 @@ class RMUC2027Engine:
         for r in self.robots.values():
             has_fortress_res = self.is_at_own_active_fortress(r) and self.fortress_reserve_remaining(r.team) > 0.5
             heavy_locked = (r.robot_class == "heavy") and (not r.heavy_42mm_unlocked or r.tech_core_progress_s > 0.0)
-            if not r.alive or r.weakened or heavy_locked or (r.ammo <= 0.5 and not has_fortress_res):
+            fault_no_fire = (r.fault_timer_s > 0.0) and (r.fault_type in ("main_offline", "shooter_locked"))
+            if not r.alive or r.weakened or heavy_locked or fault_no_fire or (r.ammo <= 0.5 and not has_fortress_res):
                 continue
             # fire_intent == "interact": hold fire to focus on rune activation, fortress breach, or stealth sprint
             if r.fire_intent == "interact":
@@ -1806,6 +2018,10 @@ class RMUC2027Engine:
                     e.remote_heal_pending_s = 0.0
                     self.step_events.append(f"[{self.t:.0f}s] {e.robot_id} 受击导致远程回血失效 (金币不退)!")
                 r.damage_dealt_robots += dmg
+                # Legal rolling 15s combat trade efficiency EMA (own hit confirm + own 0x0206/0x0003 HP loss)
+                r.dps_dealt_ema += (dmg / max(1e-3, dt)) * (dt / 15.0)
+                e.dps_taken_ema += (dmg / max(1e-3, dt)) * (dt / 15.0)
+                self.teams[e.team].team_hp_loss_ema += (dmg / max(1e-3, dt)) * (dt / 15.0)
                 _award_damage_xp(dmg, float(xp_cfg.get("xp_per_robot_dmg", 4.0)))
 
                 if e.tech_core_progress_s > 0.0:
@@ -2011,15 +2227,23 @@ class RMUC2027Engine:
         if r_base is not None and b_base is not None and r_base.controller == b_base.controller:
             self.teams[r_base.controller].control_degree += float(tcfg.get("control_rate_both_bases", 3.0)) * dt
 
-    def _apply_belief_update(self, b: EnemyBelief, nx: float, ny: float, is_direct_los: bool, is_radar: bool) -> None:
-        """Update enemy belief position + compute estimated velocity and base closing speed."""
-        own_base = self.graph.nodes[self.graph.resolve_anchor(self.agent_team, "OWN_BASE")]
+    def _apply_belief_update(
+        self,
+        team: str,
+        b: EnemyBelief,
+        nx: float,
+        ny: float,
+        is_direct_los: bool,
+        is_radar: bool,
+        is_info_wave: bool = False,
+    ) -> None:
+        """Update enemy belief position + compute estimated velocity and base closing speed for `team`."""
+        own_base = self.graph.nodes[self.graph.resolve_anchor(team, "OWN_BASE")]
         dt_obs = self.t - b.last_sighting_t
         if 0.3 <= dt_obs <= 6.0 and b.age_s < 6.0:
             raw_vx = (nx - b.est_x) / dt_obs
             raw_vy = (ny - b.est_y) / dt_obs
-            # Light exponential smoothing so noisy radar doesn't spike velocity
-            alpha = 0.65 if is_direct_los else 0.45
+            alpha = 0.65 if (is_direct_los or is_info_wave) else 0.45
             b.est_vx = float(np.clip(alpha * raw_vx + (1.0 - alpha) * b.est_vx, -4.5, 4.5))
             b.est_vy = float(np.clip(alpha * raw_vy + (1.0 - alpha) * b.est_vy, -4.5, 4.5))
         else:
@@ -2030,79 +2254,157 @@ class RMUC2027Engine:
         b.est_x, b.est_y = nx, ny
         b.last_sighting_t = self.t
         b.age_s = 0.0
-        b.visible_now = is_direct_los
-        b.seen_by_radar = is_radar
+        if is_direct_los:
+            b.visible_now = True
+        if is_radar:
+            b.seen_by_radar = True
+        if is_info_wave:
+            b.seen_by_info_wave = True
 
         dx = own_base.x - nx
         dy = own_base.y - ny
         dist = math.hypot(dx, dy)
         b.dist_to_own_base = dist
         if dist > 0.1:
-            # Positive closing speed = enemy is moving TOWARD our base!
             b.base_closing_speed = float(np.clip((b.est_vx * dx + b.est_vy * dy) / dist, -4.5, 4.5))
         else:
             b.base_closing_speed = 0.0
 
     def _update_sentry_beliefs(self, dt: float) -> None:
-        """Strict RoboMaster Sentry Perception: Referee (exact HP/alive) + Radar + Sentry Self LOS ONLY."""
+        """Strict RMUC 2027 V1.0.0 Perception for BOTH Teams (Self-Play Symmetric):
+        - Unconditional: Sentry 9.5m onboard LOS (pos only, NO exact enemy HP!)
+        - Conditional 1: Visual Radar upload (delayed, noisy, outlier jumps, ghost base-rush spoofs, dropout)
+        - Conditional 2: Sec 5.7.4 Info Wave ('信息波') — ONLY source of enemy exact HP, ammo, buffs, levels, gold!
+        """
         fow = self.rules["fog_of_war"]
-        sentry = self.robots[f"{self.agent_team}_sentry"]
-        ts = self.teams[self.agent_team]
+        rf_cfg = self.rules.get("radar_faults", {})
+        em_cfg = self.rules.get("radar_em_waves", {})
         timeout = float(fow["stale_memory_timeout_s"])
+        iw_timeout = float(em_cfg.get("info_wave_fresh_timeout_s", 4.5))
+        faults_on = rf_cfg.get("enabled", True) and (not self.scenario.disable_random_faults)
+        outlier_probs = rf_cfg.get("outlier_prob_by_profile", {})
+        ghost_probs = rf_cfg.get("ghost_base_prob_by_profile", {})
+        j_lo, j_hi = rf_cfg.get("outlier_jump_range_m", [4.5, 10.0])
 
-        for b in self.enemy_beliefs.values():
-            b.age_s += dt
-            b.visible_now = False
-            b.seen_by_radar = False
-            # Decay velocity estimates when sighting goes stale
-            b.est_vx *= 0.85
-            b.est_vy *= 0.85
-            b.base_closing_speed *= 0.85
+        for team in ("red", "blue"):
+            opp = "blue" if team == "red" else "red"
+            beliefs = self.enemy_beliefs_by_team[team]
+            queue = self._delayed_sightings_by_team[team]
+            sentry = self.robots[f"{team}_sentry"]
+            ts = self.teams[team]
+            radar_ok = self.is_radar_online(team)
 
-        for rid, e in self.robots.items():
-            if e.team != self.enemy_team:
-                continue
-            b = self.enemy_beliefs[rid]
-            if not fow["enabled"]:
-                self._apply_belief_update(b, e.x, e.y, is_direct_los=True, is_radar=False)
-                continue
+            for b in beliefs.values():
+                b.age_s += dt
+                b.visible_now = False
+                b.seen_by_radar = False
+                b.seen_by_info_wave = False
+                b.est_vx *= 0.85
+                b.est_vy *= 0.85
+                b.base_closing_speed *= 0.85
 
-            # 1. Sentry direct onboard vision LOS (zero latency, zero noise)
-            if sentry.alive and e.alive:
-                d = math.hypot(e.x - sentry.x, e.y - sentry.y)
-                if d <= sentry.vision_range_m and self.graph.has_los(sentry.x, sentry.y, sentry.z, e.x, e.y, e.z):
-                    self._apply_belief_update(b, e.x, e.y, is_direct_los=True, is_radar=False)
+            # 1. Sentry direct onboard vision LOS (zero latency, zero noise, position + alive presence ONLY)
+            for rid, e in self.robots.items():
+                if e.team != opp:
+                    continue
+                b = beliefs[rid]
+                if not fow["enabled"]:
+                    self._apply_belief_update(team, b, e.x, e.y, is_direct_los=True, is_radar=False)
+                    b.est_alive = e.alive
                     continue
 
-            # 2. Parameterized Radar station upload (delayed + noisy per match radar_profile)
-            if e.alive and ts.radar_coverage > 0.0 and self.rng.random() < ts.radar_coverage:
-                nx = float(np.clip(e.x + self.rng.normal(0.0, ts.radar_noise_std_m), 0.0, self.graph.width_m))
-                ny = float(np.clip(e.y + self.rng.normal(0.0, ts.radar_noise_std_m), 0.0, self.graph.height_m))
-                self._delayed_sightings.append(
-                    (self.t + ts.radar_delay_s, rid, nx, ny, e.hp / e.max_hp, e.alive, True)
-                )
+                if sentry.alive and e.alive:
+                    d = math.hypot(e.x - sentry.x, e.y - sentry.y)
+                    if d <= sentry.vision_range_m and self.graph.has_los(sentry.x, sentry.y, sentry.z, e.x, e.y, e.z):
+                        self._apply_belief_update(team, b, e.x, e.y, is_direct_los=True, is_radar=False)
+                        b.est_alive = True
+                        continue
 
-        # Deliver ready delayed radar packets
-        remaining = []
-        for deliver_t, rid, nx, ny, hp_f, alive_f, is_radar in self._delayed_sightings:
-            if deliver_t <= self.t:
-                b = self.enemy_beliefs[rid]
-                if not b.visible_now:
-                    self._apply_belief_update(b, nx, ny, is_direct_los=False, is_radar=is_radar)
-            else:
-                remaining.append((deliver_t, rid, nx, ny, hp_f, alive_f, is_radar))
-        self._delayed_sightings = remaining
+                # 2. Visual Radar Station upload (delayed + Gaussian noise + optional large outlier jump)
+                if e.alive and radar_ok and self.rng.random() < ts.radar_coverage:
+                    ts.radar_last_packet_t = self.t
+                    # Official Sec 5.1.5.4: enemy loc_offline -> our radar always sees exact coordinates!
+                    if e.fault_type == "loc_offline" and e.fault_timer_s > 0.0:
+                        nx, ny = e.x, e.y
+                    elif faults_on and self.rng.random() < float(outlier_probs.get(ts.radar_profile, 0.0)):
+                        ang = float(self.rng.uniform(0.0, 2.0 * math.pi))
+                        jump = float(self.rng.uniform(float(j_lo), float(j_hi)))
+                        nx = float(np.clip(e.x + jump * math.cos(ang), 0.5, self.graph.width_m - 0.5))
+                        ny = float(np.clip(e.y + jump * math.sin(ang), 0.5, self.graph.height_m - 0.5))
+                    else:
+                        nx = float(np.clip(e.x + self.rng.normal(0.0, ts.radar_noise_std_m), 0.0, self.graph.width_m))
+                        ny = float(np.clip(e.y + self.rng.normal(0.0, ts.radar_noise_std_m), 0.0, self.graph.height_m))
+                    queue.append((self.t + ts.radar_delay_s, rid, nx, ny, True))
 
-        # Referee 0x0003 always provides exact HP & alive status for every robot!
-        for rid, b in self.enemy_beliefs.items():
-            real_e = self.robots[rid]
-            b.est_alive = real_e.alive
-            b.est_hp_frac = real_e.hp / real_e.max_hp
-            b.confidence = max(0.0, 1.0 - b.age_s / timeout)
-            if not real_e.alive:
-                b.est_vx = 0.0
-                b.est_vy = 0.0
-                b.base_closing_speed = 0.0
+            # 2b. Phantom Base-Rush Ghost Spoof (faulty radar falsely reports an enemy near OWN_BASE / OWN_FORTRESS!)
+            if fow["enabled"] and radar_ok and faults_on:
+                g_prob = float(ghost_probs.get(ts.radar_profile, 0.0))
+                if g_prob > 0.0 and self.rng.random() < g_prob:
+                    non_los = [rid for rid, b in beliefs.items() if not b.visible_now]
+                    if non_los:
+                        ghost_rid = non_los[int(self.rng.integers(0, len(non_los)))]
+                        own_base = self.graph.nodes[self.graph.resolve_anchor(team, "OWN_BASE")]
+                        gx = float(np.clip(own_base.x + self.rng.uniform(-2.0, 4.5) * (1.0 if team == "red" else -1.0), 0.5, self.graph.width_m - 0.5))
+                        gy = float(np.clip(own_base.y + self.rng.uniform(-3.0, 3.0), 0.5, self.graph.height_m - 0.5))
+                        ts.radar_last_packet_t = self.t
+                        queue.append((self.t + ts.radar_delay_s, ghost_rid, gx, gy, True))
+
+            # Deliver ready delayed visual radar packets (unless radar dropped out mid-flight!)
+            remaining = []
+            for deliver_t, rid, nx, ny, is_radar in queue:
+                if deliver_t <= self.t:
+                    if radar_ok:
+                        b = beliefs[rid]
+                        if not b.visible_now:
+                            self._apply_belief_update(team, b, nx, ny, is_direct_los=False, is_radar=is_radar)
+                            b.est_alive = True
+                else:
+                    remaining.append((deliver_t, rid, nx, ny, is_radar))
+            self._delayed_sightings_by_team[team] = remaining
+
+            # 3. Official RMUC 2027 Sec 5.7.4 Info Wave ('信息波'):
+            #    ONLY when radar is online and decodes Info Wave do we unlock enemy exact HP, pos, ammo, buffs, levels!
+            decoded_info_now = (
+                radar_ok
+                and ts.info_wave_decode_prob > 0.0
+                and (self.rng.random() < ts.info_wave_decode_prob)
+            )
+            if decoded_info_now:
+                ts.info_wave_last_t = self.t
+                ts.radar_last_packet_t = self.t
+                for rid, b in beliefs.items():
+                    real_e = self.robots[rid]
+                    self._apply_belief_update(
+                        team, b, real_e.x, real_e.y,
+                        is_direct_los=b.visible_now,
+                        is_radar=b.seen_by_radar,
+                        is_info_wave=True,
+                    )
+                    b.has_hp_info = True
+                    b.est_alive = real_e.alive
+                    b.est_hp_frac = real_e.hp / max(1.0, real_e.max_hp)
+                    b.est_weakened = real_e.weakened
+                    b.est_ammo_frac = real_e.ammo / max(1.0, real_e.ammo_max)
+                    b.est_level = real_e.level
+
+            # 4. Enforce strict permission gating when Info Wave is absent or stale (> 4.5s)!
+            info_fresh = radar_ok and ((self.t - ts.info_wave_last_t) <= iw_timeout)
+            for rid, b in beliefs.items():
+                b.confidence = max(0.0, 1.0 - b.age_s / timeout)
+                if not info_fresh:
+                    b.has_hp_info = False
+                    b.est_hp_frac = 0.0
+                    b.est_weakened = False
+                    b.est_ammo_frac = 0.0
+                    b.est_level = 0
+                    # Without Info Wave, est_alive is only known if sighted recently (LOS or visual radar)
+                    b.est_alive = b.age_s < 8.0
+                elif not b.est_alive:
+                    b.est_vx = 0.0
+                    b.est_vy = 0.0
+                    b.base_closing_speed = 0.0
+
+        self.enemy_beliefs = self.enemy_beliefs_by_team[self.agent_team]
 
     def _check_termination(self) -> None:
         if self.teams["red"].base_hp <= 0.0:

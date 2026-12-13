@@ -37,6 +37,7 @@ class RobotState:
     xp: float = 0.0
     chassis_priority: str = "hp_priority"     # "hp_priority" or "power_priority" (Table 5-17)
     shooter_priority: str = "cooling_priority"  # "cooling_priority" or "burst_priority" (Table 5-18)
+    hit_rate: float = 0.40       # Team-correlated auto-aim hit rate (~0.24-0.72)
     base_speed_scale: float = 1.0
     base_dps_scale: float = 1.0
     chassis_hp_mult: float = 1.0
@@ -49,6 +50,16 @@ class RobotState:
     ammo_per_s: float = 10.0
     attack_range_m: float = 7.5
     vision_range_m: float = 9.5
+
+    # Official Sec 5.1.5 mid-match hardware/module faults & legal trade EMA telemetry
+    fault_type: str = "none"     # "none", "main_offline", "shooter_locked", "loc_offline"
+    fault_timer_s: float = 0.0
+    scheduled_fault_t: float = -1.0
+    scheduled_fault_type: str = "none"
+    scheduled_fault_dur_s: float = 0.0
+    heavy_mech_damaged: bool = False  # Official p.89: Heavy collision with Tech Core permanently caps assembly!
+    dps_dealt_ema: float = 0.0
+    dps_taken_ema: float = 0.0
 
     # Status timers
     alive: bool = True
@@ -179,7 +190,7 @@ class TeamState:
     darts_remaining: int = 4
     dart_hits_landed: int = 0
 
-    # Radar System (Parameterized info quality & vulnerability mark)
+    # Radar System (Parameterized info quality, EM Info/Jam Waves & Faults)
     radar_profile: str = "medium"
     radar_coverage: float = 0.75
     radar_delay_s: float = 1.0
@@ -189,6 +200,22 @@ class TeamState:
     radar_double_vuln_mult: float = 1.15
     radar_double_vuln_bonus: float = 0.15
     radar_next_trigger_s: float = 70.0
+    radar_last_packet_t: float = -99.0
+    radar_dropout_t: float = -1.0
+    radar_dropout_dur_s: float = 0.0
+    radar_dropout_timer_s: float = 0.0
+
+    # Official RMUC 2027 Sec 5.7.4 Radar EM Waves (Info Wave + Jam Wave)
+    info_wave_profile: str = "none"
+    info_wave_decode_prob: float = 0.0
+    info_wave_last_t: float = -99.0
+    jam_wave_level: int = 1
+
+    # Team-Correlated Auto-Aim Hit Rate & Sec 5.2 Adaptive Armor + Legal 0x0003 HP Loss EMA
+    team_hit_rate: float = 0.40
+    adaptive_armor_mult: float = 1.0
+    adaptive_armor_next_t: float = 60.0
+    team_hp_loss_ema: float = 0.0
 
     # Playbook tracking
     active_play: str = "dual_infantry_central_rush"
@@ -199,23 +226,28 @@ class TeamState:
 
 @dataclass
 class EnemyBelief:
-    """Fog-of-war belief about one enemy robot (strictly from Radar + Sentry self LOS + Referee HP)."""
+    """Strict RMUC 2027 POMDP belief about one enemy robot (Self LOS + Radar + Conditional Info Wave)."""
     robot_id: str
     slot: str
     chassis_config: str
     visible_now: bool = False
     seen_by_radar: bool = False
+    seen_by_info_wave: bool = False
+    has_hp_info: bool = False        # True ONLY when Sec 5.7.4 Info Wave is fresh!
     est_x: float = 0.0
     est_y: float = 0.0
     prev_est_x: float = 0.0
     prev_est_y: float = 0.0
-    est_vx: float = 0.0          # Estimated velocity from consecutive radar/LOS sightings (m/s)
+    est_vx: float = 0.0              # Estimated velocity from consecutive radar/LOS sightings (m/s)
     est_vy: float = 0.0
     dist_to_own_base: float = 24.0
     base_closing_speed: float = 0.0  # > 0 means enemy is actively moving toward our base!
     last_sighting_t: float = -10.0
-    est_hp_frac: float = 1.0
-    est_alive: bool = True
+    est_hp_frac: float = 0.0         # Masked to 0.0 when Info Wave is unavailable!
+    est_alive: bool = False
+    est_weakened: bool = False
+    est_ammo_frac: float = 0.0
+    est_level: int = 0               # 0 = unknown unless Info Wave is fresh!
     age_s: float = 99.0
     confidence: float = 0.0
 

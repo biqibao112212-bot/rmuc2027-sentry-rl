@@ -586,3 +586,178 @@ def test_v7_experience_leveling_tech_core_cap_and_high_level_infantry_strength()
     assert math.isclose(eng.teams["red"].small_rune_bonus_xp_remaining, 600.0)
     assert inf2.level == 3  # 1200 >= 1100 threshold!
 
+
+def test_v71_strict_info_wave_zero_leakage():
+    """Official Sec 5.7.4 Info Wave: without Info Wave, Actor obs MUST NOT leak enemy HP/levels/TC/gold!"""
+    import numpy as np
+    from sentry_sim.gym_env import build_sentry_obs
+
+    eng = RMUC2027Engine(
+        ROOT / "configs" / "rules_rmuc2027.yaml",
+        ROOT / "configs" / "map_rmuc2027.yaml",
+        ROOT / "configs" / "playbooks.yaml",
+    )
+    sc_none = ScenarioConfig(
+        start_mode="full_match",
+        red_radar_profile="strong",
+        blue_radar_profile="strong",
+        red_info_wave_profile="none",
+        blue_info_wave_profile="none",
+        disable_random_faults=True,
+    )
+    eng.reset(seed=2027, scenario=sc_none)
+    eng.step()
+    obs_before = build_sentry_obs(eng, "red", 0).copy()
+    assert obs_before.shape == (189,)
+    assert eng.is_info_wave_fresh("red") is False
+    for b in eng.enemy_beliefs_by_team["red"].values():
+        assert b.has_hp_info is False
+        assert b.est_hp_frac == 0.0
+        assert b.est_level == 0
+
+    # Mutate ALL hidden enemy internals: robot HP, infantry levels, sentry weakened, base HP, outpost HP, tech core, gold!
+    eng.robots["blue_infantry_1"].hp = 12.0
+    eng.robots["blue_infantry_1"].level = 9
+    eng.robots["blue_infantry_2"].level = 8
+    eng.robots["blue_sentry"].weakened = True
+    eng.teams["blue"].base_hp = 3500.0
+    eng.teams["blue"].outpost_hp = 150.0
+    eng.teams["blue"].tech_core_level = 4
+    eng.teams["blue"].gold = 1500.0
+
+    obs_after = build_sentry_obs(eng, "red", 0)
+    assert np.allclose(obs_before, obs_after, atol=1e-6), "Actor obs leaked hidden enemy internals without Info Wave!"
+
+    # Now enable stable Info Wave -> enemy HP/levels/gold MUST unlock, and radar dropout MUST re-mask them!
+    sc_stable = ScenarioConfig(
+        start_mode="full_match",
+        red_radar_profile="strong",
+        red_info_wave_profile="stable",
+        disable_random_faults=True,
+    )
+    eng.reset(seed=2027, scenario=sc_stable)
+    eng.robots["blue_infantry_1"].hp = 80.0
+    eng.robots["blue_infantry_1"].max_hp = 200.0
+    eng.robots["blue_infantry_1"].level = 6
+    eng.teams["red"].info_wave_decode_prob = 1.0
+    eng._update_sentry_beliefs(1.0)
+    assert eng.is_info_wave_fresh("red") is True
+    b_bi1 = eng.enemy_beliefs_by_team["red"]["blue_infantry_1"]
+    assert b_bi1.has_hp_info is True
+    assert math.isclose(b_bi1.est_hp_frac, 0.40, abs_tol=1e-3)
+    assert b_bi1.est_level == 6
+
+    # Mid-match radar dropout immediately revokes Info Wave and re-masks enemy internals!
+    eng.teams["red"].radar_dropout_timer_s = 60.0
+    eng._update_sentry_beliefs(1.0)
+    assert eng.is_info_wave_fresh("red") is False
+    assert eng.enemy_beliefs_by_team["red"]["blue_infantry_1"].has_hp_info is False
+    assert eng.enemy_beliefs_by_team["red"]["blue_infantry_1"].est_hp_frac == 0.0
+
+
+def test_v71_jam_wave_suppresses_radar_vuln():
+    """Official RMUC 2027 p.115: when opponent's Jam Wave difficulty > ours, our radar cannot inflict vuln!"""
+    eng = RMUC2027Engine(
+        ROOT / "configs" / "rules_rmuc2027.yaml",
+        ROOT / "configs" / "map_rmuc2027.yaml",
+        ROOT / "configs" / "playbooks.yaml",
+    )
+    sc = ScenarioConfig(start_mode="full_match", red_radar_profile="strong", blue_radar_profile="strong", disable_random_faults=True)
+    eng.reset(seed=2027, scenario=sc)
+    bs = eng.robots["blue_sentry"]
+    bs.stance = "defense"
+    # Red has active double vuln on Blue (equal jam levels -> +15% vuln applies)
+    eng.teams["red"].radar_double_vuln_timer_s = 20.0
+    eng.teams["red"].jam_wave_level = 1
+    eng.teams["blue"].jam_wave_level = 1
+    mult_unblocked = eng._defense_multiplier(bs)
+
+    # Blue escalates Red's jam wave difficulty to Lv.2 (> Blue's Lv.1) -> Red's radar vuln is SUPPRESSED!
+    eng.teams["red"].jam_wave_level = 2
+    mult_suppressed = eng._defense_multiplier(bs)
+    assert mult_suppressed < mult_unblocked
+
+
+def test_v71_team_hit_rate_and_adaptive_armor():
+    """Team-correlated auto-aim hit rate (~30% vs ~65%) produces 2x+ DPS gap & Sec 5.2 Adaptive Armor shift."""
+    eng = RMUC2027Engine(
+        ROOT / "configs" / "rules_rmuc2027.yaml",
+        ROOT / "configs" / "map_rmuc2027.yaml",
+        ROOT / "configs" / "playbooks.yaml",
+    )
+    sc = ScenarioConfig(
+        start_mode="full_match",
+        red_hit_rate=0.30,
+        blue_hit_rate=0.65,
+        disable_random_faults=True,
+    )
+    eng.reset(seed=2027, scenario=sc)
+    # All robots on each team share correlated hit rate (~0.30 Red vs ~0.65 Blue)
+    for slot in ("heavy", "infantry_1", "infantry_2", "sentry"):
+        assert 0.25 <= eng.robots[f"red_{slot}"].hit_rate <= 0.35
+        assert 0.57 <= eng.robots[f"blue_{slot}"].hit_rate <= 0.74
+    assert eng.robots["blue_sentry"].dps_robot > eng.robots["red_sentry"].dps_robot * 1.8
+
+    # Advance past 60s -> Official Sec 5.2 Adaptive Armor grants lower incoming mult to elite-aim Blue!
+    eng.set_match_time(61.0)
+    eng._tick_faults_and_waves(1.0)
+    assert eng.teams["blue"].adaptive_armor_mult < 1.0
+    assert eng.teams["red"].adaptive_armor_mult > 1.0
+
+
+def test_v71_midmatch_robot_faults_and_tech_core_damage():
+    """Official Sec 5.1.5 hardware faults (main_offline / shooter_locked / loc_offline) & p.89 Tech Core damage."""
+    eng = RMUC2027Engine(
+        ROOT / "configs" / "rules_rmuc2027.yaml",
+        ROOT / "configs" / "map_rmuc2027.yaml",
+        ROOT / "configs" / "playbooks.yaml",
+    )
+    sc = ScenarioConfig(start_mode="full_match", red_radar_profile="strong", blue_radar_profile="strong", disable_random_faults=True)
+    eng.reset(seed=2027, scenario=sc)
+    for r in eng.robots.values():
+        r.alive = False
+        r.respawn_timer_s = 999.0
+
+    # 1. Table 5-4 main_offline: drains 5% maxHP/s to 0, freezes respawn bar, blocks buyback!
+    inf = eng.robots["red_infantry_1"]
+    inf.alive = True
+    inf.hp = inf.max_hp
+    inf.fault_type = "main_offline"
+    inf.fault_timer_s = 120.0
+    for _ in range(25):
+        eng._tick_robot_lifecycle_and_move(inf, 1.0)
+    assert inf.alive is False
+    assert inf.hp == 0.0
+    assert eng.can_buyback(inf) is False
+    rt_before = inf.respawn_timer_s
+    eng._tick_robot_lifecycle_and_move(inf, 5.0)
+    assert math.isclose(inf.respawn_timer_s, rt_before)  # Respawn bar frozen while offline!
+
+    # 2. Sec 5.1.5.3 shooter_locked: robot alive with ammo, target right next to it, MUST NOT fire!
+    inf2 = eng.robots["red_infantry_2"]
+    inf2.alive = True
+    inf2.hp = inf2.max_hp
+    inf2.ammo = 100.0
+    inf2.fault_type = "shooter_locked"
+    inf2.fault_timer_s = 60.0
+    be = eng.robots["blue_infantry_1"]
+    be.alive = True
+    be.hp = be.max_hp
+    be.x, be.y, be.z = inf2.x + 2.0, inf2.y, inf2.z
+    hp_before = be.hp
+    eng._tick_combat(1.0)
+    assert math.isclose(be.hp, hp_before)
+
+    # 3. Sec 5.1.5.4 loc_offline: increases enemy radar vulnerability (+20%)!
+    bs = eng.robots["blue_sentry"]
+    bs.alive = True
+    bs.stance = "defense"
+    bs.fault_type = "none"
+    bs.fault_timer_s = 0.0
+    mult_ok = eng._defense_multiplier(bs)
+    bs.fault_type = "loc_offline"
+    bs.fault_timer_s = 60.0
+    mult_loc_off = eng._defense_multiplier(bs)
+    assert mult_loc_off > mult_ok + 0.15
+
+
