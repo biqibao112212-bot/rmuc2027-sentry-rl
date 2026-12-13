@@ -91,7 +91,7 @@ class HistoricalSentryOpponent:
             min(1.0, own_ts.dart_hits_landed / 4.0),
             min(1.0, opp_ts.dart_hits_landed / 4.0),
         ]
-        # 0x0208 Team Economy & Tech Core Natural Income state (9)
+        # 0x0208 Team Economy, Tech Core Natural Income & Base Logistics Lambda (10)
         s = eng.robots[f"{self.enemy_team}_sentry"]
         es = eng.robots[f"{self.opp_of_enemy}_sentry"]
         bb_cost = eng.buyback_cost_for(s)
@@ -101,26 +101,33 @@ class HistoricalSentryOpponent:
         ) / 3.0
         feats.extend(
             [
-                min(2.0, own_ts.gold / 600.0),
-                min(2.0, bb_cost / 400.0),
+                min(2.0, own_ts.gold / 800.0),
+                min(2.0, bb_cost / 500.0),
                 1.0 if eng.can_buyback(s) else 0.0,
                 1.0 if eng.can_remote_heal(s) else 0.0,
                 min(1.5, s.buyback_count / 3.0),
                 min(1.5, s.respawn_timer_s / 60.0),
                 allies_low_ammo,
-                min(1.5, own_ts.tech_core_income_per_10s / 80.0),
-                min(1.0, own_ts.fortress_reserve_ammo / 300.0),
+                min(1.5, own_ts.tech_core_income_per_10s / 120.0),
+                min(1.0, own_ts.fortress_reserve_ammo / 500.0),
+                eng.base_logistics_lambda(self.enemy_team),
             ]
         )
-        for tkey in (f"{self.enemy_team}_outpost_territory", f"{self.opp_of_enemy}_outpost_territory"):
+        for tkey in (
+            f"{self.enemy_team}_outpost_territory",
+            f"{self.opp_of_enemy}_outpost_territory",
+            f"{self.enemy_team}_base_territory",
+            f"{self.opp_of_enemy}_base_territory",
+        ):
             tr = eng.territories[tkey]
             feats.extend([1.0 if tr.controller == self.enemy_team else -1.0, 1.0 if tr.contested else 0.0, tr.capture_progress_s / 5.0])
 
         sx, sy = self._norm_xy(eng, s.x, s.y)
-        st_norm = STANCES.index(s.stance) / 2.0 if s.stance in STANCES else 0.0
+        st_norm = STANCES.index(s.stance) / max(1.0, float(len(STANCES) - 1)) if s.stance in STANCES else 0.0
         in_norm = FIRE_INTENTS.index(s.fire_intent) / 2.0 if s.fire_intent in FIRE_INTENTS else 0.0
         n_nodes = eng.graph.num_nodes
         decay_t = float(eng.rules.get("sentry_stance_rules", {}).get("decay_threshold_s", 180.0))
+        enh_cap = float(eng.rules.get("sentry_stance_rules", {}).get("enhanced_budget_s", 15.0))
         cd_max = float(eng.rules.get("sentry_stance_rules", {}).get("switch_cooldown_s", 5.0))
         feats.extend(
             [
@@ -131,8 +138,12 @@ class HistoricalSentryOpponent:
                 s.current_node_idx / max(1, n_nodes - 1), s.target_node_idx / max(1, n_nodes - 1),
                 st_norm, in_norm, max(0.0, min(1.0, s.rune_attempt_progress_s / 6.5)), 0.5,
                 min(1.0, s.stance_switch_cd_s / max(1.0, cd_max)),
+                max(0.0, 1.0 - s.stance_mobile_used_s / max(1.0, decay_t)),
                 max(0.0, 1.0 - s.stance_attack_used_s / max(1.0, decay_t)),
                 max(0.0, 1.0 - s.stance_defense_used_s / max(1.0, decay_t)),
+                max(0.0, 1.0 - s.enh_mobile_used_s / max(1.0, enh_cap)),
+                max(0.0, 1.0 - s.enh_attack_used_s / max(1.0, enh_cap)),
+                max(0.0, 1.0 - s.enh_defense_used_s / max(1.0, enh_cap)),
                 1.0 if eng.is_out_of_combat(s) else 0.0,
                 1.0 if s.remote_heal_pending_s > 0.0 else 0.0,
                 1.0 if eng.is_fortress_active(self.enemy_team) else 0.0,
@@ -169,7 +180,14 @@ class HistoricalSentryOpponent:
         if s.alive and s.weakened:
             node_idx = eng.graph.resolve_anchor(self.enemy_team, "OWN_SUPPLY")
         else:
-            node_idx = int(torch.distributions.Categorical(logits=node_logits).sample().item())
+            src_idx = s.current_node_idx
+            rmask = torch.tensor(
+                [[n.idx == src_idx or math.isfinite(eng.graph.shortest_cost(src_idx, n.idx, s.capabilities)) for n in eng.graph.nodes]],
+                dtype=torch.bool,
+                device=self.device,
+            )
+            masked_n = self.model._mask_logits(node_logits, rmask)
+            node_idx = int(torch.distributions.Categorical(logits=masked_n).sample().item())
         stance_idx = int(torch.distributions.Categorical(logits=stance_logits).sample().item()) if stance_logits is not None else 0
         intent_idx = int(torch.distributions.Categorical(logits=intent_logits).sample().item()) if intent_logits is not None else 0
         econ_idx = 0

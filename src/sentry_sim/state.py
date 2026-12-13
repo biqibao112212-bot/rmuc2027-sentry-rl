@@ -57,16 +57,23 @@ class RobotState:
     time_since_combat_s: float = 10.0
     crossing_buff_timer_s: float = 0.0
     crossing_def_bonus: float = 0.0
+    crossing_buff_source: str = "none"  # Last crossing buff type for Official 50% Combo detection
     tunnel_cooling_timer_s: float = 0.0
     highway_buff_cd_s: float = 0.0
-    stance: str = "mobile"       # "mobile" / "attack" / "defense"
+    stance: str = "mobile"       # "mobile"/"attack"/"defense"/"enh_mobile"/"enh_attack"/"enh_defense"
     stance_switch_cd_s: float = 0.0
+    stance_mobile_used_s: float = 0.0
     stance_attack_used_s: float = 0.0
     stance_defense_used_s: float = 0.0
+    enh_mobile_used_s: float = 0.0
+    enh_attack_used_s: float = 0.0
+    enh_defense_used_s: float = 0.0
     fire_intent: str = "combat"  # "combat" (robots first) / "siege" (structures first) / "interact" (hold fire for rune/breach/stealth)
 
     # Heavy robot assembly & tech core exchange state
     assembly_remaining_s: float = 0.0
+    assembly_invuln_used_s: float = 0.0
+    heavy_42mm_unlocked: bool = False
     tech_core_progress_s: float = 0.0
     tech_core_dmg_taken_window: float = 0.0
 
@@ -107,27 +114,30 @@ class TerritoryState:
 @dataclass
 class TeamState:
     team: str
-    base_hp: float = 5000.0
-    base_max_hp: float = 5000.0
+    base_hp: float = 10000.0
+    base_max_hp: float = 10000.0
+    base_min_hp: float = 10000.0
     base_armor_open: bool = False
     base_force_open_timer_s: float = 0.0
     fortress_breach_progress_s: float = 0.0
-    fortress_reserve_ammo: float = 300.0
-    outpost_hp: float = 1500.0
-    outpost_max_hp: float = 1500.0
+    fortress_breach_retain_timer_s: float = 0.0
+    fortress_reserve_ammo: float = 100.0
+    fortress_reserve_ammo_used: float = 0.0
+    outpost_hp: float = 1000.0
+    outpost_max_hp: float = 1000.0
     outpost_alive: bool = True
     outpost_owner: str = "red"
     outpost_ever_destroyed: bool = False
     outpost_buff_disabled_timer_s: float = 0.0
     outpost_rebuild_credits: int = 0
     outpost_rebuild_progress_s: float = 0.0
-    base_hp_loss_milestone: float = 5000.0
+    base_hp_loss_milestone: float = 10000.0
 
     control_degree: float = 0.0
     max_control_deficit: float = 0.0
     max_base_hp_deficit: float = 0.0
 
-    # Tech Core (Heavy robot -> permanent natural gold/10s economy, with realistic per-team skill cap & speed!)
+    # Tech Core (Heavy robot -> permanent natural gold/10s economy + Lv.3/4 permanent team def!)
     tech_core_level: int = 0
     tech_core_cap_level: int = 3
     tech_core_speed_scale: float = 1.0
@@ -138,8 +148,8 @@ class TeamState:
     tech_core_lv4_penalty_timer_s: float = 0.0
 
     # Shared Team Gold Economy (0x0208 remaining_gold_coin)
-    gold: float = 200.0
-    gold_earned_total: float = 200.0
+    gold: float = 800.0
+    gold_earned_total: float = 800.0
     gold_spent_ammo: float = 0.0
     gold_spent_buyback: float = 0.0
     gold_spent_remote_heal: float = 0.0
@@ -150,6 +160,8 @@ class TeamState:
     rune_buff_timer_s: float = 0.0
     rune_atk_mult: float = 1.0
     rune_def_mult: float = 1.0
+    rune_def_bonus: float = 0.0
+    rune_cooling_mult: float = 1.0
     rune_skill: float = 0.65
 
     # Dart System (max 4 darts total per match)
@@ -158,14 +170,15 @@ class TeamState:
     darts_remaining: int = 4
     dart_hits_landed: int = 0
 
-    # Radar System (Parameterized info quality & double vulnerability)
+    # Radar System (Parameterized info quality & vulnerability mark)
     radar_profile: str = "medium"
     radar_coverage: float = 0.75
     radar_delay_s: float = 1.0
     radar_noise_std_m: float = 0.75
     radar_double_vuln_charges: int = 2
     radar_double_vuln_timer_s: float = 0.0    # Active vulnerability placed ON enemy team
-    radar_double_vuln_mult: float = 1.75
+    radar_double_vuln_mult: float = 1.15
+    radar_double_vuln_bonus: float = 0.15
     radar_next_trigger_s: float = 70.0
 
     # Playbook tracking

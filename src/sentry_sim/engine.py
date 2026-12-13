@@ -171,7 +171,9 @@ class RMUC2027Engine:
                 team=team,
                 base_hp=float(st["base_max_hp"]),
                 base_max_hp=float(st["base_max_hp"]),
-                fortress_reserve_ammo=float(st.get("fortress_reserve_ammo", 300.0)),
+                base_min_hp=float(st["base_max_hp"]),
+                fortress_reserve_ammo=float(st.get("fortress_reserve_ammo_base", 100.0)),
+                fortress_reserve_ammo_used=0.0,
                 outpost_hp=float(st["outpost_max_hp"]),
                 outpost_max_hp=float(st["outpost_max_hp"]),
                 outpost_alive=True,
@@ -191,7 +193,8 @@ class RMUC2027Engine:
                 radar_delay_s=float(rprof["delay_s"]),
                 radar_noise_std_m=float(rprof["pos_noise_std_m"]),
                 radar_double_vuln_charges=int(rprof["double_vuln_triggers"]),
-                radar_double_vuln_mult=float(rprof["double_vuln_mult"]),
+                radar_double_vuln_bonus=float(rprof.get("double_vuln_bonus", 0.15)),
+                radar_double_vuln_mult=1.0 + float(rprof.get("double_vuln_bonus", 0.15)),
                 radar_next_trigger_s=float(self.rng.uniform(45.0, 95.0)),
                 ally_coop_rate=float(self.rng.uniform(*self.rules["domain_randomization"].get("ally_coop_rate_range", [0.25, 0.90]))),
             )
@@ -283,7 +286,8 @@ class RMUC2027Engine:
                     ammo_per_s=float(rc["ammo_per_s"]),
                     attack_range_m=float(rc["attack_range_m"]),
                     vision_range_m=float(rc["vision_range_m"]),
-                    assembly_remaining_s=float(rc["assembly_time_s"]) * asm_scale,
+                    assembly_remaining_s=0.0,
+                    heavy_42mm_unlocked=(rclass != "heavy"),
                     archetype=arch,
                     retreat_hp_frac=retreat_hp,
                     retreat_ammo_frac=float(self.rng.uniform(0.08, 0.22)),
@@ -349,55 +353,74 @@ class RMUC2027Engine:
     def _inject_midgame_snapshot(self) -> None:
         elapsed = self.t
         prog = elapsed / self.duration_s
-        tc_incomes = [float(x) for x in self.rules["tech_core"].get("level_income_per_10s", [5.0, 10.0, 15.0, 50.0])]
+        tc_incomes = [float(x) for x in self.rules["tech_core"].get("level_income_per_10s", [40.0, 20.0, 20.0, 40.0])]
+        unlock_ts = [float(x) for x in self.rules["tech_core"].get("unlock_times_s", [0.0, 60.0, 120.0, 180.0])]
 
         for team in ("red", "blue"):
             ts = self.teams[team]
-            ts.control_degree = float(max(0.0, elapsed * self.rng.uniform(0.35, 1.15)))
+            ts.control_degree = float(max(0.0, elapsed * self.rng.uniform(0.05, 0.65)))
             if self.rng.random() < min(0.75, prog * 0.9):
                 ts.outpost_alive = False
                 ts.outpost_hp = 0.0
                 ts.outpost_ever_destroyed = True
-                base_loss = float(self.rng.uniform(0.0, 3600.0 * prog))
-                ts.base_hp = max(350.0, ts.base_max_hp - base_loss)
+                base_loss = float(self.rng.uniform(0.0, 6800.0 * prog))
+                ts.base_hp = max(500.0, ts.base_max_hp - base_loss)
+                ts.base_min_hp = ts.base_hp
                 ts.base_armor_open = ts.base_hp <= float(self.rules["structures"]["base_armor_open_hp"])
                 ts.base_hp_loss_milestone = ts.base_hp
             else:
-                ts.outpost_hp = float(self.rng.uniform(250.0, ts.outpost_max_hp))
+                ts.outpost_hp = float(self.rng.uniform(180.0, ts.outpost_max_hp))
+            ts.fortress_reserve_ammo = self.fortress_reserve_remaining(team)
 
-            ts.tech_core_level = int(self.rng.integers(0, min(ts.tech_core_cap_level + 1, int(prog * 4) + 2)))
+            max_unlocked = sum(1 for ut in unlock_ts if elapsed >= ut)
+            cap_now = min(ts.tech_core_cap_level, max_unlocked)
+            ts.tech_core_level = int(self.rng.integers(0, cap_now + 1)) if cap_now > 0 else 0
             ts.tech_core_income_per_10s = float(sum(tc_incomes[: ts.tech_core_level]))
-            ts.tech_core_cooldown_s = float(self.rng.uniform(0.0, 25.0))
+            ts.tech_core_cooldown_s = float(self.rng.uniform(0.0, 18.0))
             ts.radar_next_trigger_s = self.t + float(self.rng.uniform(15.0, 60.0))
-            # Realistic midgame gold balance (covers broke, tight, and rich economy states)
-            ts.gold = float(self.rng.uniform(35.0, 520.0))
-            ts.gold_earned_total = max(250.0, ts.gold + elapsed * 1.4)
+            # Realistic midgame gold balance (covers tight and rich RMUC 2027 economy states)
+            ts.gold = float(self.rng.uniform(90.0, 950.0))
+            ts.gold_earned_total = max(800.0, ts.gold + elapsed * 2.5)
             interval = float(self.rules.get("economy", {}).get("periodic_interval_s", 60.0))
             ts.next_gold_grant_idx = int(elapsed // interval)
 
         for terr in self.territories.values():
-            if self.rng.random() < 0.35:
+            flip_p = 0.35 if "outpost" in terr.name else 0.12
+            if self.rng.random() < flip_p:
                 opp = "blue" if terr.home_team == "red" else "red"
                 terr.controller = opp
                 terr.status = "temp_control"
 
         for r in self.robots.values():
             r.assembly_remaining_s = 0.0
+            if r.robot_class == "heavy":
+                lvl = self.teams[r.team].tech_core_level
+                hp_by_lvl = [400.0, 450.0, 500.0, 600.0, 600.0]
+                r.max_hp = hp_by_lvl[min(lvl, 4)]
+                r.heavy_42mm_unlocked = (lvl >= 3) or (elapsed >= self.decisive_unlock_s)
             if r.robot_class == "sentry":
-                r.stance_attack_used_s = float(self.rng.uniform(0.0, min(210.0, elapsed * 0.65)))
-                r.stance_defense_used_s = float(self.rng.uniform(0.0, min(210.0, elapsed * 0.45)))
-            # Give agent Sentry higher dead-snapshot coverage (28%) across rich/poor & 4x/1x respawn
-            # so 0x0120 buyback rationality gets rich, balanced gradient signal!
+                r.stance_mobile_used_s = float(self.rng.uniform(0.0, min(200.0, elapsed * 0.45)))
+                r.stance_attack_used_s = float(self.rng.uniform(0.0, min(200.0, elapsed * 0.55)))
+                r.stance_defense_used_s = float(self.rng.uniform(0.0, min(200.0, elapsed * 0.40)))
+                r.enh_mobile_used_s = float(self.rng.uniform(0.0, min(15.0, elapsed * 0.04)))
+                r.enh_attack_used_s = float(self.rng.uniform(0.0, min(15.0, elapsed * 0.05)))
+                r.enh_defense_used_s = float(self.rng.uniform(0.0, min(15.0, elapsed * 0.05)))
+
+            # Only place robot on nodes reachable by its chassis capabilities (e.g. skip 3-step Vantage for non-leg!)
+            base_idx = self.graph.resolve_anchor(r.team, "OWN_BASE")
+            reachable = [
+                n.idx for n in self.graph.nodes
+                if n.idx == base_idx or math.isfinite(self.graph.shortest_cost(base_idx, n.idx, r.capabilities))
+            ]
             dead_p = 0.28 if r.robot_id == f"{self.agent_team}_sentry" else 0.18
             if self.rng.random() < dead_p:
                 r.alive = False
                 r.hp = 0.0
-                r.respawn_timer_s = float(self.rng.uniform(8.0, 38.0))
+                r.respawn_timer_s = float(self.rng.uniform(8.0, 42.0))
                 if self.rng.random() < 0.45:
-                    # Near OWN_SUPPLY (4x accelerated free respawn -> usually better to HOLD gold!)
                     n_idx = self.graph.resolve_anchor(r.team, "OWN_SUPPLY")
                 else:
-                    n_idx = int(self.rng.integers(0, self.graph.num_nodes))
+                    n_idx = int(self.rng.choice(reachable))
                 r.current_node_idx = n_idx
                 r.target_node_idx = n_idx
                 r.x, r.y, r.z = (
@@ -406,7 +429,7 @@ class RMUC2027Engine:
                     self.graph.nodes[n_idx].z,
                 )
             else:
-                node_idx = int(self.rng.integers(0, self.graph.num_nodes))
+                node_idx = int(self.rng.choice(reachable))
                 node = self.graph.nodes[node_idx]
                 r.current_node_idx = node_idx
                 r.target_node_idx = node_idx
@@ -478,33 +501,115 @@ class RMUC2027Engine:
         delay = float(self.rules["supply_and_respawn"].get("out_of_combat_delay_s", 6.0))
         return r.alive and r.time_since_combat_s >= delay
 
+    def base_logistics_lambda(self, team: str) -> float:
+        """Official Table 5-19: lambda = 1 - Delta / 20000 (clamped to >= 0.5)."""
+        ts = self.teams[team]
+        div = float(self.rules["structures"].get("base_logistics_divisor", 20000.0))
+        delta = max(0.0, ts.base_max_hp - ts.base_hp)
+        return max(0.50, 1.0 - delta / max(1.0, div))
+
+    def fortress_reserve_remaining(self, team: str) -> float:
+        """Official Sec 5.6.4.9: N = min(500, 100 + floor(Delta / 15)) - used."""
+        ts = self.teams[team]
+        st = self.rules["structures"]
+        delta = max(0.0, ts.base_max_hp - ts.base_min_hp)
+        cap = min(
+            float(st.get("fortress_reserve_ammo_max", 500.0)),
+            float(st.get("fortress_reserve_ammo_base", 100.0)) + math.floor(delta / max(1.0, float(st.get("fortress_reserve_ammo_div", 15.0)))),
+        )
+        return max(0.0, cap - ts.fortress_reserve_ammo_used)
+
+    def team_tech_core_def_bonus(self, team: str) -> float:
+        """Official Table 5-12: Lv.3 -> 25% permanent def; Lv.4 -> 50% permanent def (robots+outpost+base)."""
+        lvl = self.teams[team].tech_core_level
+        if lvl <= 0:
+            return 0.0
+        table = [float(x) for x in self.rules["tech_core"].get("level_team_def_bonus", [0.0, 0.0, 0.25, 0.50])]
+        return table[min(lvl - 1, len(table) - 1)]
+
     def is_fortress_active(self, team: str) -> bool:
-        """Official RMUC: fortress buff point activates ONLY after own outpost is destroyed the first time."""
+        """Official Sec 5.6.4.9: fortress buff point activates when own Outpost Territory is NOT controlled by own team."""
+        terr = self.territories.get(f"{team}_outpost_territory")
+        if terr is not None:
+            return terr.controller != team
         return self.teams[team].outpost_ever_destroyed
 
     def is_at_own_active_fortress(self, r: RobotState) -> bool:
-        if not r.alive or r.weakened or r.robot_class not in ("infantry", "sentry"):
+        if not r.alive or r.weakened:
             return False
         if not self.is_fortress_active(r.team):
             return False
-        bnode = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_BASE")]
+        fnode = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_FORTRESS")]
         rad = float(self.rules["structures"].get("fortress_breach_radius_m", 2.0))
+        return math.hypot(r.x - fnode.x, r.y - fnode.y) <= rad
+
+    def is_at_own_base_buff(self, r: RobotState) -> bool:
+        if not r.alive or r.weakened:
+            return False
+        bnode = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_BASE")]
+        rad = float(self.rules["supply_and_respawn"]["supply_radius_m"])
         return math.hypot(r.x - bnode.x, r.y - bnode.y) <= rad
 
+    def is_at_own_vantage(self, r: RobotState) -> bool:
+        if not r.alive or r.weakened:
+            return False
+        vnode = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_VANTAGE")]
+        rad = float(self.rules["territory"].get("activation_radius_m", 1.8))
+        return math.hypot(r.x - vnode.x, r.y - vnode.y) <= rad
+
+    def is_at_central_highland_buff(self, r: RobotState) -> bool:
+        """Official Sec 5.6.4.4: 25% def at Central Highland buff strip (exclusive: disabled if enemy also on same strip)."""
+        if not r.alive or r.weakened:
+            return False
+        rad = float(self.rules["territory"].get("activation_radius_m", 1.8))
+        for nid in ("R_CENTRAL_BUFF", "B_CENTRAL_BUFF"):
+            n = self.graph.node_by_id[nid]
+            if math.hypot(r.x - n.x, r.y - n.y) <= rad:
+                opp_here = any(
+                    o.alive and not o.weakened and o.team != r.team and math.hypot(o.x - n.x, o.y - n.y) <= rad
+                    for o in self.robots.values()
+                )
+                return not opp_here
+        return False
+
+    def is_breaching_enemy_fortress(self, r: RobotState) -> bool:
+        """Official Sec 5.6.4.9: +100% vuln while holding enemy fortress after 3min & enemy outpost territory captured."""
+        if not r.alive or r.weakened:
+            return False
+        st = self.rules["structures"]
+        if self.t < float(st.get("fortress_breach_unlock_s", 180.0)):
+            return False
+        opp = "blue" if r.team == "red" else "red"
+        opp_ts = self.teams[opp]
+        if opp_ts.base_armor_open:
+            return False
+        opp_terr = self.territories.get(f"{opp}_outpost_territory")
+        if opp_terr is None or opp_terr.controller != r.team:
+            return False
+        fnode = self.graph.nodes[self.graph.resolve_anchor(opp, "OWN_FORTRESS")]
+        rad = float(st.get("fortress_breach_radius_m", 2.0))
+        return math.hypot(r.x - fnode.x, r.y - fnode.y) <= rad
+
     def is_at_active_friendly_outpost_buff(self, r: RobotState) -> bool:
+        """Official Sec 5.6.4.6: active when own team has FULL control of that outpost territory (and not dart-disabled)."""
         if not r.alive or r.weakened:
             return False
         rad = float(self.rules["supply_and_respawn"]["supply_radius_m"])
         for site_team in ("red", "blue"):
             sts = self.teams[site_team]
-            if sts.outpost_alive and sts.outpost_owner == r.team and sts.outpost_buff_disabled_timer_s <= 0.0:
+            terr = self.territories.get(f"{site_team}_outpost_territory")
+            fully_owned = (
+                (sts.outpost_alive and sts.outpost_owner == r.team)
+                or (terr is not None and terr.controller == r.team and terr.status == "full_control")
+            )
+            if fully_owned and sts.outpost_buff_disabled_timer_s <= 0.0:
                 onode = self.graph.nodes[self.graph.resolve_anchor(site_team, "OWN_OUTPOST")]
                 if math.hypot(r.x - onode.x, r.y - onode.y) <= rad:
                     return True
         return False
 
     def is_respawn_accelerated(self, r: RobotState) -> bool:
-        """Official RMUC: 4x respawn progress at OWN_SUPPLY or when own base HP < 2000."""
+        """Official Sec 5.3.2: 4x respawn progress at OWN_SUPPLY or when own base HP < 4000."""
         ts = self.teams[r.team]
         if ts.base_hp < float(self.rules["structures"]["base_armor_open_hp"]):
             return True
@@ -512,11 +617,27 @@ class RMUC2027Engine:
         rad = float(self.rules["supply_and_respawn"]["supply_radius_m"])
         return math.hypot(r.x - own_supply.x, r.y - own_supply.y) <= rad
 
+    def is_enhanced_stance_available(self, r: RobotState, stance_name: str) -> bool:
+        budget = float(self.rules.get("sentry_stance_rules", {}).get("enhanced_budget_s", 15.0))
+        if stance_name == "enh_mobile":
+            return r.enh_mobile_used_s < budget
+        if stance_name == "enh_attack":
+            return r.enh_attack_used_s < budget
+        if stance_name == "enh_defense":
+            return r.enh_defense_used_s < budget
+        return True
+
     def apply_sentry_stance(self, r: RobotState, desired_stance: str) -> bool:
-        """Official RMUC Sentry stance switch: free (user confirmed), enforced 5s cooldown."""
+        """Official RMUC 2027 Sentry stance switch (Table 5-28): free, 5s CD, 15s cap per enhanced stance."""
         if r.robot_class != "sentry" or not r.alive or r.weakened:
             return False
-        if desired_stance not in self.rules["sentry_stances"] or desired_stance == r.stance:
+        if desired_stance not in self.rules["sentry_stances"]:
+            return False
+        # Graceful fallback to base stance if requested enhanced stance exhausted its 15s cap
+        if self.rules["sentry_stances"][desired_stance].get("enhanced", False):
+            if not self.is_enhanced_stance_available(r, desired_stance):
+                desired_stance = str(self.rules["sentry_stances"][desired_stance].get("base_stance", "mobile"))
+        if desired_stance == r.stance:
             return False
         if r.stance_switch_cd_s > 0.0:
             return False
@@ -525,27 +646,34 @@ class RMUC2027Engine:
         r.stance_switch_cd_s = float(sr.get("switch_cooldown_s", 5.0))
         return True
 
-    def _sentry_stance_stats(self, r: RobotState) -> Tuple[float, float, float, float]:
-        """Return (speed_mult, dps_mult, defense_bonus, vuln_mult) accounting for 180s cumulative decay."""
+    def _sentry_stance_stats(self, r: RobotState) -> Tuple[float, float, float, float, bool]:
+        """Return (speed_mult, dps_mult, defense_bonus, vuln_bonus, cooling_is_penalty) per Table 5-28."""
         st_cfg = self.rules["sentry_stances"][r.stance]
         thresh = float(self.rules.get("sentry_stance_rules", {}).get("decay_threshold_s", 180.0))
         decayed = (
-            (r.stance == "attack" and r.stance_attack_used_s > thresh)
+            (r.stance == "mobile" and r.stance_mobile_used_s > thresh)
+            or (r.stance == "attack" and r.stance_attack_used_s > thresh)
             or (r.stance == "defense" and r.stance_defense_used_s > thresh)
         )
-        spd = float(st_cfg["speed_mult"])
+        spd = float(st_cfg.get("speed_mult_decayed", st_cfg["speed_mult"]) if decayed else st_cfg["speed_mult"])
         dps = float(st_cfg["dps_mult_decayed"] if decayed else st_cfg["dps_mult"])
         def_b = float(st_cfg["defense_bonus_decayed"] if decayed else st_cfg["defense_bonus"])
-        vuln = float(st_cfg.get("vuln_mult", 1.0))
-        return spd, dps, def_b, vuln
+        vuln_b = float(st_cfg.get("vuln_bonus", 0.0))
+        cool_pen = bool(st_cfg.get("cooling_is_penalty", False))
+        return spd, dps, def_b, vuln_b, cool_pen
 
     def buyback_cost_for(self, r: RobotState) -> float:
+        """Official Table 5-7: ceil(elapsed / 60) * 80 + level * 20 (Sentry = Lv.1)."""
         ec = self.rules.get("economy", {})
-        return (
-            float(ec.get("buyback_base_cost", 100.0))
-            + float(ec.get("buyback_time_cost_rate", 0.35)) * self.t
-            + float(ec.get("buyback_count_cost_step", 60.0)) * r.buyback_count
-        )
+        mins = max(1, math.ceil(max(1.0, self.t) / 60.0))
+        level = 1 if r.robot_class == "sentry" else 3
+        return float(mins * float(ec.get("buyback_min_step_cost", 80.0)) + level * float(ec.get("buyback_level_cost", 20.0)))
+
+    def remote_heal_cost_for(self, r: RobotState) -> float:
+        """Official Table 5-7: 50 + ceil(elapsed / 60) * 20."""
+        ec = self.rules.get("economy", {})
+        mins = max(1, math.ceil(max(1.0, self.t) / 60.0))
+        return float(ec.get("remote_heal_base_cost", 50.0)) + float(mins * float(ec.get("remote_heal_min_step_cost", 20.0)))
 
     def can_buyback(self, r: RobotState) -> bool:
         ec = self.rules.get("economy", {})
@@ -556,7 +684,7 @@ class RMUC2027Engine:
         return self.teams[r.team].gold >= self.buyback_cost_for(r)
 
     def can_remote_heal(self, r: RobotState) -> bool:
-        """Official RMUC: Remote heal requires Out-of-Combat (6s), no pending heal, cooldown ready, gold >= 150."""
+        """Official Sec 5.3.1 / Table 5-7: Remote heal requires Out-of-Combat (6s), no pending heal, enough gold."""
         ec = self.rules.get("economy", {})
         if not ec.get("enabled", True):
             return False
@@ -566,9 +694,9 @@ class RMUC2027Engine:
             return False
         if r.hp / r.max_hp >= 0.78:
             return False
-        if r.remote_heal_cooldown_s > 0.0 or r.remote_heal_uses >= int(ec.get("remote_heal_max_uses", 3)):
+        if r.remote_heal_cooldown_s > 0.0 or r.remote_heal_uses >= int(ec.get("remote_heal_max_uses", 5)):
             return False
-        return self.teams[r.team].gold >= float(ec.get("remote_heal_cost", 150.0))
+        return self.teams[r.team].gold >= self.remote_heal_cost_for(r)
 
     def execute_buyback(self, r: RobotState) -> bool:
         """Official 0x0120 Buyback: 100% HP in-place, NO Weakened, 3s invuln, 4s double power."""
@@ -601,17 +729,17 @@ class RMUC2027Engine:
         return True
 
     def execute_remote_heal(self, r: RobotState) -> bool:
-        """Official 0x0120 Remote Heal: deducts gold now, heals after 6s delay if unbroken by damage/death."""
+        """Official 0x0120 Remote Heal: deducts gold now (50+ceil(t/60)*20), heals 60%*lambda after 6s delay."""
         if not self.can_remote_heal(r):
             return False
         ec = self.rules["economy"]
-        cost = float(ec.get("remote_heal_cost", 150.0))
+        cost = self.remote_heal_cost_for(r)
         ts = self.teams[r.team]
         ts.gold -= cost
         ts.gold_spent_remote_heal += cost
 
         r.remote_heal_pending_s = float(ec.get("remote_heal_delay_s", 6.0))
-        r.remote_heal_cooldown_s = float(ec.get("remote_heal_cooldown_s", 35.0))
+        r.remote_heal_cooldown_s = float(ec.get("remote_heal_cooldown_s", 30.0))
         r.remote_heal_uses += 1
         if r.robot_id == f"{self.agent_team}_sentry":
             self.step_stats["sentry_remote_heal"] += 1.0
@@ -744,6 +872,9 @@ class RMUC2027Engine:
                     ts.rune_active_type = None
                     ts.rune_atk_mult = 1.0
                     ts.rune_def_mult = 1.0
+                    ts.rune_def_bonus = 0.0
+                    ts.rune_cooling_mult = 1.0
+            ts.fortress_reserve_ammo = self.fortress_reserve_remaining(team)
             if ts.radar_double_vuln_timer_s > 0.0:
                 ts.radar_double_vuln_timer_s = max(0.0, ts.radar_double_vuln_timer_s - dt)
             if ts.outpost_buff_disabled_timer_s > 0.0:
@@ -812,7 +943,7 @@ class RMUC2027Engine:
         for r in self.robots.values():
             if r.robot_id == f"{self.agent_team}_sentry":
                 continue
-            if not r.alive and self.can_buyback(r) and not self.is_respawn_accelerated(r):
+            if not r.alive and self.can_buyback(r) and not self.is_respawn_accelerated(r) and r.respawn_timer_s <= 120.0:
                 ts = self.teams[r.team]
                 cost = self.buyback_cost_for(r)
                 if (ts.gold >= cost + 160.0 and r.respawn_timer_s >= 16.0 and r.buyback_count < 2) or (
@@ -822,40 +953,49 @@ class RMUC2027Engine:
                         self.execute_buyback(r)
 
     def _tick_fortress_breach(self, dt: float) -> None:
-        """Enemy presence in a team's fortress/base forces its base armor open for 25s!"""
+        """Official Sec 5.6.4.9: After 3min & opponent outpost territory captured, holding enemy FORTRESS 10s unfolds base armor!
+        Progress pauses/is retained for 3s if breachers leave or die."""
         st = self.rules["structures"]
         rad = float(st.get("fortress_breach_radius_m", 2.0))
-        req_s = float(st.get("fortress_breach_time_s", 4.0))
-        dur_s = float(st.get("fortress_breach_duration_s", 25.0))
+        unlock_s = float(st.get("fortress_breach_unlock_s", 180.0))
+        req_s = float(st.get("fortress_breach_time_s", 10.0))
+        retain_s = float(st.get("fortress_breach_retain_s", 3.0))
+        dur_s = float(st.get("fortress_breach_duration_s", 420.0))
 
         for team in ("red", "blue"):
             opp = "blue" if team == "red" else "red"
             ts = self.teams[team]
-            bnode = self.graph.nodes[self.graph.resolve_anchor(team, "OWN_BASE")]
+            if ts.base_armor_open:
+                continue
+            opp_terr = self.territories.get(f"{team}_outpost_territory")
+            can_breach = (self.t >= unlock_s) and (opp_terr is not None and opp_terr.controller == opp)
+            fnode = self.graph.nodes[self.graph.resolve_anchor(team, "OWN_FORTRESS")]
 
-            defenders = [
-                r for r in self.robots.values()
-                if r.alive and not r.weakened and r.team == team and math.hypot(r.x - bnode.x, r.y - bnode.y) <= rad
-            ]
             breachers = [
                 r for r in self.robots.values()
-                if r.alive and not r.weakened and r.team == opp and math.hypot(r.x - bnode.x, r.y - bnode.y) <= rad
+                if r.alive and not r.weakened and r.team == opp and math.hypot(r.x - fnode.x, r.y - fnode.y) <= rad
             ]
 
-            if breachers and not defenders:
+            if can_breach and breachers:
+                ts.fortress_breach_retain_timer_s = retain_s
                 ts.fortress_breach_progress_s += dt
                 if ts.fortress_breach_progress_s >= req_s:
                     ts.fortress_breach_progress_s = 0.0
+                    ts.fortress_breach_retain_timer_s = 0.0
+                    ts.base_armor_open = True
                     ts.base_force_open_timer_s = max(ts.base_force_open_timer_s, dur_s)
                     for b in breachers:
                         b.fortress_breaches += 1
                         if b.robot_id == f"{self.agent_team}_sentry":
                             self.step_stats["sentry_fortress_breach"] += 1.0
                     self.step_events.append(
-                        f"[{self.t:.0f}s] {opp.upper()} 占领 {team.upper()} 堡垒，强制展开基地护甲 ({dur_s:.0f}s)!"
+                        f"[{self.t:.0f}s] {opp.upper()} 占领 {team.upper()} 堡垒满10s，永久展开基地护甲!"
                     )
-            elif not breachers:
-                ts.fortress_breach_progress_s = max(0.0, ts.fortress_breach_progress_s - 0.75 * dt)
+            else:
+                if ts.fortress_breach_retain_timer_s > 0.0:
+                    ts.fortress_breach_retain_timer_s = max(0.0, ts.fortress_breach_retain_timer_s - dt)
+                else:
+                    ts.fortress_breach_progress_s = max(0.0, ts.fortress_breach_progress_s - dt)
 
     def _tick_radar_double_vuln(self) -> None:
         for team in ("red", "blue"):
@@ -928,6 +1068,8 @@ class RMUC2027Engine:
 
     def _check_base_thresholds(self, ts: TeamState) -> None:
         st = self.rules["structures"]
+        ts.base_min_hp = min(ts.base_min_hp, ts.base_hp)
+        ts.fortress_reserve_ammo = self.fortress_reserve_remaining(ts.team)
         if ts.base_hp <= float(st["base_armor_open_hp"]):
             ts.base_armor_open = True
 
@@ -949,18 +1091,24 @@ class RMUC2027Engine:
             r.crossing_buff_timer_s = max(0.0, r.crossing_buff_timer_s - dt)
             if r.crossing_buff_timer_s <= 0.0:
                 r.crossing_def_bonus = 0.0
+                if r.tunnel_cooling_timer_s <= 0.0:
+                    r.crossing_buff_source = "none"
         if r.tunnel_cooling_timer_s > 0.0:
             r.tunnel_cooling_timer_s = max(0.0, r.tunnel_cooling_timer_s - dt)
+            if r.tunnel_cooling_timer_s <= 0.0 and r.crossing_buff_timer_s <= 0.0:
+                r.crossing_buff_source = "none"
         if r.highway_buff_cd_s > 0.0:
             r.highway_buff_cd_s = max(0.0, r.highway_buff_cd_s - dt)
         r.time_since_combat_s += dt
 
-        # Official RMUC 0x0120 pending Remote Heal (6s delay; cancelled if hit/killed)
+        # Official RMUC 2027 0x0120 pending Remote Heal (6s delay, scaled by base logistics lambda)
         if r.alive and r.remote_heal_pending_s > 0.0:
             r.remote_heal_pending_s = max(0.0, r.remote_heal_pending_s - dt)
             if r.remote_heal_pending_s <= 0.0:
-                r.hp = min(r.max_hp, r.hp + r.max_hp * float(ec.get("remote_heal_hp_frac", 0.50)))
-                self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 远程回血生效 (+50% HP)!")
+                lam = self.base_logistics_lambda(r.team)
+                heal_frac = float(ec.get("remote_heal_hp_frac", 0.60)) * lam
+                r.hp = min(r.max_hp, r.hp + r.max_hp * heal_frac)
+                self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 远程回血生效 (+{heal_frac*100:.0f}% HP)!")
 
         if not r.alive:
             accel = float(sr.get("respawn_accel_mult", 4.0)) if self.is_respawn_accelerated(r) else 1.0
@@ -989,31 +1137,54 @@ class RMUC2027Engine:
                     r.x, r.y, r.z = node.x, node.y, node.z
             return
 
-        # Official RMUC cumulative stance duration tracking (decays after 180s)
+        # Official RMUC 2027 Table 5-28 cumulative stance & 15s enhanced-stance budget tracking
         if not r.weakened and r.robot_class == "sentry":
-            if r.stance == "attack":
+            enh_cap = float(self.rules.get("sentry_stance_rules", {}).get("enhanced_budget_s", 15.0))
+            if r.stance == "mobile":
+                r.stance_mobile_used_s += dt
+            elif r.stance == "attack":
                 r.stance_attack_used_s += dt
             elif r.stance == "defense":
                 r.stance_defense_used_s += dt
+            elif r.stance == "enh_mobile":
+                r.enh_mobile_used_s += dt
+                if r.enh_mobile_used_s >= enh_cap:
+                    r.stance = "mobile"
+            elif r.stance == "enh_attack":
+                r.enh_attack_used_s += dt
+                if r.enh_attack_used_s >= enh_cap:
+                    r.stance = "attack"
+            elif r.stance == "enh_defense":
+                r.enh_defense_used_s += dt
+                if r.enh_defense_used_s >= enh_cap:
+                    r.stance = "defense"
+
+        # Official Sec 5.7.1: Heavy 42mm modular launcher unlock check (Lv.3 OR time formula)
+        if r.robot_class == "heavy" and not r.heavy_42mm_unlocked:
+            unlock_t = max(
+                60.0,
+                300.0 - ts.max_base_hp_deficit / 50.0 - (2.0 * ts.max_control_deficit) / 3.0,
+            )
+            if ts.tech_core_level >= 3 or self.t >= unlock_t:
+                r.heavy_42mm_unlocked = True
+                hp_gain = max(0.0, 600.0 - r.max_hp)
+                r.max_hp = max(r.max_hp, 600.0)
+                r.hp = min(r.max_hp, r.hp + hp_gain)
+                self.step_events.append(f"[{self.t:.0f}s] {r.team.upper()} 重装解锁模块化 42mm 发射机构 (600 HP)!")
 
         eff_speed = r.speed_mps
         if r.weakened:
             eff_speed *= float(sr.get("weakened_speed_mult", 0.72))
         elif r.robot_class == "sentry":
-            s_spd, _, _, _ = self._sentry_stance_stats(r)
+            s_spd, _, _, _, _ = self._sentry_stance_stats(r)
             eff_speed *= s_spd
         if r.buyback_speed_boost_timer_s > 0.0:
             eff_speed *= float(ec.get("buyback_speed_boost_mult", 1.35))
         if r.crossing_buff_timer_s > 0.0:
             eff_speed *= 1.0 + float(self.rules["terrain_buffs"]["crossing_speed_bonus"])
 
-        own_base_idx = self.graph.resolve_anchor(r.team, "OWN_BASE")
         own_assembly_idx = self.graph.resolve_anchor(r.team, "OWN_ASSEMBLY")
-        if r.robot_class == "heavy" and r.assembly_remaining_s > 0.0 and r.current_node_idx == own_base_idx and not r.is_moving:
-            r.assembly_remaining_s = max(0.0, r.assembly_remaining_s - dt)
-            if r.assembly_remaining_s <= 0.0:
-                self.step_events.append(f"[{self.t:.0f}s] {r.team.upper()} 重装完成 42mm 发射机构装配")
-        else:
+        if True:
             if r.edge_v_idx is None:
                 if r.current_node_idx != r.target_node_idx:
                     edge = self.graph.next_edge(r.current_node_idx, r.target_node_idx, r.capabilities)
@@ -1040,31 +1211,56 @@ class RMUC2027Engine:
                     if r.edge_grants_buff:
                         tb = self.rules["terrain_buffs"]
                         ctype = r.edge_crossing_buff_type
+                        had_other_crossing = (
+                            r.crossing_buff_source != "none"
+                            and r.crossing_buff_source != ctype
+                            and (r.crossing_buff_timer_s > 0.0 or (r.crossing_buff_source == "tunnel" and r.tunnel_cooling_timer_s > 0.0))
+                        )
+                        triggered = False
+                        new_def = 0.0
+                        new_dur = 0.0
                         if ctype == "tunnel":
-                            # RMUC 2027 Tunnel Crossing Buff: 50% defense (10s) + 1.5x cooling (120s)!
-                            r.crossing_def_bonus = max(r.crossing_def_bonus, float(tb.get("tunnel_def_bonus", 0.50)))
-                            r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, float(tb.get("tunnel_def_duration_s", 10.0)))
+                            # Official Table 5-27 Crawl-Tunnel (end-inner-end): 1.5x cooling (120s)
                             r.tunnel_cooling_timer_s = float(tb.get("tunnel_cooling_duration_s", 120.0))
+                            new_def = float(tb.get("tunnel_def_bonus", 0.0))
+                            new_dur = float(tb.get("tunnel_def_duration_s", 10.0))
+                            triggered = True
                         elif ctype == "vault_tunnel":
-                            # RMUC 2027 Vault-Tunnel Crossing Buff: 50% defense (10s)
-                            r.crossing_def_bonus = max(r.crossing_def_bonus, float(tb.get("vault_tunnel_def_bonus", 0.50)))
-                            r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, float(tb.get("vault_tunnel_duration_s", 10.0)))
+                            # Official Table 5-27 Vault-Tunnel (end-end): 25% defense (30s)
+                            new_def = float(tb.get("vault_tunnel_def_bonus", 0.25))
+                            new_dur = float(tb.get("vault_tunnel_duration_s", 30.0))
+                            triggered = True
                         elif ctype == "highland":
-                            # Official Highland Crossing Buff (low->high): 25% defense (30s)
-                            r.crossing_def_bonus = max(r.crossing_def_bonus, float(tb.get("highland_cross_def_bonus", 0.25)))
-                            r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, float(tb.get("highland_cross_duration_s", 30.0)))
+                            # Official Sec 5.6.4.5 Highland Crossing (low->high): 25% defense (30s)
+                            new_def = float(tb.get("highland_cross_def_bonus", 0.25))
+                            new_dur = float(tb.get("highland_cross_duration_s", 30.0))
+                            triggered = True
                         elif ctype == "highway":
-                            # Official Highway Crossing Buff: 25% defense (5s) with 15s anti-farm CD
+                            # Official Sec 5.6.4.5 Highway Crossing: 25% defense (5s, 15s CD)
                             if r.highway_buff_cd_s <= 0.0:
-                                r.crossing_def_bonus = max(r.crossing_def_bonus, float(tb.get("highway_cross_def_bonus", 0.25)))
-                                r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, float(tb.get("highway_cross_duration_s", 5.0)))
+                                new_def = float(tb.get("highway_cross_def_bonus", 0.25))
+                                new_dur = float(tb.get("highway_cross_duration_s", 5.0))
                                 r.highway_buff_cd_s = float(tb.get("highway_cross_cooldown_s", 15.0))
+                                triggered = True
                         else:
-                            r.crossing_def_bonus = max(r.crossing_def_bonus, float(tb["crossing_def_bonus"]))
-                            r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, float(tb["crossing_buff_duration_s"]))
-                        r.special_edges_used += 1
-                        if r.robot_id == f"{self.agent_team}_sentry":
-                            self.step_stats["special_edge_used"] += 1.0
+                            new_def = float(tb["crossing_def_bonus"])
+                            new_dur = float(tb["crossing_buff_duration_s"])
+                            triggered = True
+
+                        if triggered:
+                            if had_other_crossing:
+                                # Official Sec 5.6.4.5 Combo: chaining 2 distinct crossing buffs -> 50% defense!
+                                combo_def = float(tb.get("combo_crossing_def_bonus", 0.50))
+                                r.crossing_def_bonus = max(r.crossing_def_bonus, combo_def)
+                                eff_dur = new_dur if new_dur > 0.0 else float(tb.get("tunnel_def_duration_s", 10.0))
+                                r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, eff_dur)
+                            elif new_def > 0.0:
+                                r.crossing_def_bonus = max(r.crossing_def_bonus, new_def)
+                                r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, new_dur)
+                            r.crossing_buff_source = ctype
+                            r.special_edges_used += 1
+                            if r.robot_id == f"{self.agent_team}_sentry":
+                                self.step_stats["special_edge_used"] += 1.0
                     r.edge_u_idx = None
                     r.edge_v_idx = None
                     r.edge_type = "idle"
@@ -1078,15 +1274,42 @@ class RMUC2027Engine:
                     r.z = u_node.z + (v_node.z - u_node.z) * p
 
         own_supply_node = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_SUPPLY")]
+        own_base_node = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_BASE")]
         at_supply = math.hypot(r.x - own_supply_node.x, r.y - own_supply_node.y) <= float(sr["supply_radius_m"])
+        at_base_buff = math.hypot(r.x - own_base_node.x, r.y - own_base_node.y) <= float(sr["supply_radius_m"])
+        at_vantage = self.is_at_own_vantage(r)
         at_outpost_buff = self.is_at_active_friendly_outpost_buff(r)
+        # Official Sec 5.3.2: Weakened can be cured at OWN_SUPPLY, OWN_BASE, OR friendly controlled OWN_OUTPOST!
+        at_friendly_outpost_for_cure = False
+        if r.weakened:
+            for site_team in ("red", "blue"):
+                sts = self.teams[site_team]
+                terr = self.territories.get(f"{site_team}_outpost_territory")
+                fully_owned = (
+                    (sts.outpost_alive and sts.outpost_owner == r.team)
+                    or (terr is not None and terr.controller == r.team and terr.status == "full_control")
+                )
+                if fully_owned and sts.outpost_buff_disabled_timer_s <= 0.0:
+                    onode = self.graph.nodes[self.graph.resolve_anchor(site_team, "OWN_OUTPOST")]
+                    if math.hypot(r.x - onode.x, r.y - onode.y) <= float(sr["supply_radius_m"]):
+                        at_friendly_outpost_for_cure = True
+                        break
+
+        if r.weakened and (at_supply or at_base_buff or at_friendly_outpost_for_cure):
+            r.weakened = False
+            min_inv = float(sr.get("respawn_min_invuln_after_cure_s", 10.0))
+            r.invuln_timer_s = min(r.invuln_timer_s, max(0.0, min_inv - r.weakened_invuln_elapsed_s))
+            if r.robot_id == f"{self.agent_team}_sentry":
+                self.step_stats["sentry_cured_weakened"] += 1.0
+                cure_loc = "补给区" if at_supply else ("基地" if at_base_buff else "前哨站")
+                self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 在{cure_loc}解除虚弱状态")
 
         def _purchase_ammo_with_team_gold(rate_per_s: float) -> None:
             if r.finite_match_ammo:
                 return
-            # Realistic operator clip discipline: when team treasury < 260g, buy an ~82-rd tactical clip
-            # instead of hoarding full 150-rd hopper and draining gold to 0!
-            target_cap = r.ammo_max if ts.gold >= 260.0 else r.ammo_max * 0.55
+            if r.robot_class == "heavy" and not r.heavy_42mm_unlocked:
+                return
+            target_cap = r.ammo_max if ts.gold >= 320.0 else r.ammo_max * 0.55
             if r.ammo >= target_cap - 1e-3:
                 return
             want = min(target_cap - r.ammo, rate_per_s * dt)
@@ -1102,83 +1325,78 @@ class RMUC2027Engine:
                 ts.gold = max(0.0, ts.gold - spent)
                 ts.gold_spent_ammo += spent
 
+        lam = self.base_logistics_lambda(r.team)
+        if self.t >= float(sr.get("supply_ooc_4min_time_s", 240.0)) and self.is_out_of_combat(r):
+            supply_heal_frac = float(sr.get("supply_ooc_4min_heal_frac_per_s", 0.25)) * lam
+        else:
+            supply_heal_frac = float(sr.get("supply_base_heal_frac_per_s", 0.10)) * lam
+
         if at_supply:
-            if r.weakened:
-                r.weakened = False
-                # Official RMUC: invuln ends when cured AND >= 10s of invuln have elapsed
-                min_inv = float(sr.get("respawn_min_invuln_after_cure_s", 10.0))
-                r.invuln_timer_s = min(r.invuln_timer_s, max(0.0, min_inv - r.weakened_invuln_elapsed_s))
-                if r.robot_id == f"{self.agent_team}_sentry":
-                    self.step_stats["sentry_cured_weakened"] += 1.0
-                    self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 返回补给区解除虚弱状态")
-            # Official RMUC Supply Zone healing: 10%/s always; >=4min (240s) + Out-of-Combat (6s) -> 25%/s!
-            if self.t >= float(sr.get("supply_ooc_4min_time_s", 240.0)) and self.is_out_of_combat(r):
-                heal_frac = float(sr.get("supply_ooc_4min_heal_frac_per_s", 0.25))
-            else:
-                heal_frac = float(sr.get("supply_base_heal_frac_per_s", 0.10))
-            r.hp = min(r.max_hp, r.hp + r.max_hp * heal_frac * dt)
+            r.hp = min(r.max_hp, r.hp + r.max_hp * supply_heal_frac * dt)
             _purchase_ammo_with_team_gold(float(sr["ammo_per_s"]))
         elif at_outpost_buff:
-            # Official RMUC active own Outpost Buff Point: frontline ammo purchase + modest healing + cooling
-            outpost_heal = r.max_hp * float(sr.get("outpost_heal_frac_per_s", 0.03))
-            r.hp = min(r.max_hp, r.hp + outpost_heal * dt)
-            _purchase_ammo_with_team_gold(float(sr["ammo_per_s"]) * 0.75)
-        elif not r.weakened and self.is_out_of_combat(r):
-            r.hp = min(r.max_hp, r.hp + float(sr["out_of_combat_heal_per_s"]) * dt)
+            # Official Sec 5.3.1: Outpost heal = 50% of current Supply heal rate + non-remote ammo purchase!
+            outpost_heal_frac = supply_heal_frac * float(sr.get("outpost_heal_ratio_of_supply", 0.50))
+            r.hp = min(r.max_hp, r.hp + r.max_hp * outpost_heal_frac * dt)
+            _purchase_ammo_with_team_gold(float(sr["ammo_per_s"]) * 0.80)
+        elif at_base_buff or at_vantage:
+            # Official Sec 5.6.4.2 / 5.6.4.3: Base Buff & High Vantage Point allow non-remote ammo exchange!
+            _purchase_ammo_with_team_gold(float(sr["ammo_per_s"]) * 0.80)
 
-        # Official RMUC Tech Core Exchange with realistic per-team skill cap, tiered duration & mechanical failure!
+        # Official RMUC 2027 V1.0.0 Tech Core Assembly (Table 5-11 / 5-12 & Sec 5.6.4.7 45s invuln!)
         tc = self.rules["tech_core"]
         eff_max_level = min(int(tc["max_level"]), int(ts.tech_core_cap_level))
-        can_try_next = (
-            ts.tech_core_level < eff_max_level
-            and not (ts.tech_core_level == 3 and ts.tech_core_lv4_failed)
-        )
+        unlock_ts = [float(x) for x in tc.get("unlock_times_s", [0.0, 60.0, 120.0, 180.0])]
+        lvl_idx = ts.tech_core_level
+        tier_unlocked = (lvl_idx < len(unlock_ts)) and (self.t >= unlock_ts[lvl_idx])
+        can_try_next = (ts.tech_core_level < eff_max_level) and tier_unlocked
         if (
             tc["enabled"]
             and not r.weakened
             and r.robot_class == "heavy"
-            and r.assembly_remaining_s <= 0.0
             and can_try_next
             and ts.tech_core_cooldown_s <= 0.0
             and r.current_node_idx == own_assembly_idx
             and not r.is_moving
         ):
-            lvl_idx = ts.tech_core_level
-            time_table = [float(x) for x in tc.get("exchange_times_by_level_s", [14.0, 24.0, 36.0, 50.0])]
+            inv_cap = float(tc.get("assembly_invuln_cap_s", 45.0))
+            if r.assembly_invuln_used_s < inv_cap:
+                r.assembly_invuln_used_s += dt
+            time_table = [float(x) for x in tc.get("exchange_times_by_level_s", [14.0, 22.0, 32.0, 42.0])]
             req_time = time_table[min(lvl_idx, len(time_table) - 1)] * max(0.5, ts.tech_core_speed_scale)
             r.tech_core_progress_s += dt
             if r.tech_core_progress_s >= req_time:
                 r.tech_core_progress_s = 0.0
                 r.tech_core_dmg_taken_window = 0.0
-                fail_table = [float(x) for x in tc.get("level_fail_probs", [0.02, 0.06, 0.14, 0.30])]
+                fail_table = [float(x) for x in tc.get("level_fail_probs", [0.02, 0.06, 0.14, 0.28])]
                 fail_p = fail_table[min(lvl_idx, len(fail_table) - 1)]
                 if self.rng.random() < fail_p:
-                    if lvl_idx == 3:
-                        ts.tech_core_lv4_failed = True
-                        ts.tech_core_lv4_penalty_timer_s = float(tc.get("lv4_fail_penalty_duration_s", 60.0))
-                        self.step_events.append(f"[{self.t:.0f}s] {r.team.upper()} 重装挑战四级科技核心失败 (-25金币/10s惩罚)!")
-                    else:
-                        ts.tech_core_cooldown_s = float(tc.get("retry_cooldown_s", 12.0))
-                        self.step_events.append(f"[{self.t:.0f}s] {r.team.upper()} 重装装配科技核心 Lv.{lvl_idx+1} 失误重试")
+                    ts.tech_core_cooldown_s = float(tc.get("retry_cooldown_s", 10.0))
+                    self.step_events.append(f"[{self.t:.0f}s] {r.team.upper()} 重装装配科技核心 Lv.{lvl_idx+1} 失误重试")
                 else:
                     ts.tech_core_level += 1
+                    r.assembly_invuln_used_s = 0.0  # Official Sec 5.6.4.7: resets to 0 on new highest tier!
                     ts.tech_core_cooldown_s = float(tc["cooldown_s"])
-                    inc_table = [float(x) for x in tc.get("level_income_per_10s", [5.0, 10.0, 15.0, 50.0])]
-                    bon_table = [float(x) for x in tc.get("level_first_bonus_gold", [5.0, 25.0, 15.0, 0.0])]
+                    inc_table = [float(x) for x in tc.get("level_income_per_10s", [40.0, 20.0, 20.0, 40.0])]
                     add_inc = inc_table[min(lvl_idx, len(inc_table) - 1)]
-                    add_bon = bon_table[min(lvl_idx, len(bon_table) - 1)]
                     ts.tech_core_income_per_10s += add_inc
-                    if add_bon > 0.0:
-                        ts.gold += add_bon
-                        ts.gold_earned_total += add_bon
+                    # Official Table 5-16: Heavy HP upgrades (400 -> 450 -> 500 -> 600) & Lv.3 unlocks 42mm!
+                    hp_by_lvl = [400.0, 450.0, 500.0, 600.0, 600.0]
+                    new_max_hp = hp_by_lvl[min(ts.tech_core_level, 4)]
+                    if new_max_hp > r.max_hp:
+                        r.hp = min(new_max_hp, r.hp + (new_max_hp - r.max_hp))
+                        r.max_hp = new_max_hp
+                    if ts.tech_core_level >= 3 and not r.heavy_42mm_unlocked:
+                        r.heavy_42mm_unlocked = True
+                    def_note = " +全队25%永久防御!" if ts.tech_core_level == 3 else (" +全队50%永久防御!" if ts.tech_core_level == 4 else "")
                     self.step_events.append(
-                        f"[{self.t:.0f}s] {r.team.upper()} 重装完成科技核心 Lv.{ts.tech_core_level} (+{add_inc:.0f}金币/10s自然经济)!"
+                        f"[{self.t:.0f}s] {r.team.upper()} 重装完成科技核心 Lv.{ts.tech_core_level} (+{add_inc:.0f}金币/10s{def_note})!"
                     )
         else:
             r.tech_core_progress_s = 0.0
             r.tech_core_dmg_taken_window = 0.0
 
-        # Small / Large Energy Mechanism Activation (Infantry OR Sentry, not Weakened!)
+        # Official RMUC 2027 Small / Large Energy Mechanism Activation (Sec 5.6.3, Table 5-22/23)
         rw = self.current_rune_window()
         own_rune_idx = self.graph.resolve_anchor(r.team, "OWN_RUNE_ZONE")
         if (
@@ -1192,7 +1410,6 @@ class RMUC2027Engine:
         ):
             rtype, widx = rw
             rcfg = self.rules["energy_mechanism"][f"{rtype}_rune"]
-            # Focus bonus: setting fire_intent == "interact" activates rune 15% faster
             rate = 1.15 if r.fire_intent == "interact" else 1.0
             r.rune_attempt_progress_s += dt * rate
             r.ammo = max(0.0, r.ammo - 3.0 * dt)
@@ -1201,53 +1418,83 @@ class RMUC2027Engine:
                     r.rune_attempt_progress_s = 0.0
                     self._rune_claimed_windows.add((r.team, rtype, widx))
                     ts.rune_active_type = rtype
-                    ts.rune_buff_timer_s = float(rcfg["duration_s"])
-                    ts.rune_atk_mult = float(rcfg["atk_mult"])
-                    ts.rune_def_mult = float(rcfg["def_mult"])
-                    ts.control_degree += float(rcfg["control_bonus"])
+                    if rtype == "small":
+                        ts.rune_buff_timer_s = float(rcfg.get("duration_s", 45.0))
+                        ts.rune_atk_mult = float(rcfg.get("atk_mult", 1.0))
+                        ts.rune_def_bonus = float(rcfg.get("def_bonus", 0.25))
+                        ts.rune_cooling_mult = float(rcfg.get("cooling_mult", 1.0))
+                    else:
+                        # Table 5-22 / 5-23 scaled by team rune skill (ring accuracy)
+                        if ts.rune_skill >= 0.85:
+                            ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 3.0, 0.50, 5.0, 55.0
+                        elif ts.rune_skill >= 0.65:
+                            ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 2.0, 0.25, 3.0, 45.0
+                        else:
+                            ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 1.5, 0.25, 2.0, 35.0
+                    ts.rune_def_mult = 1.0 / max(0.25, 1.0 - ts.rune_def_bonus)
                     r.runes_activated += 1
                     if r.robot_id == f"{self.agent_team}_sentry":
                         self.step_stats[f"sentry_rune_{rtype}"] += 1.0
                     label = "大能量机关" if rtype == "large" else "小能量机关"
                     self.step_events.append(
-                        f"[{self.t:.0f}s] {r.robot_id} 成功激活{label}! ({rcfg['duration_s']:.0f}s)"
+                        f"[{self.t:.0f}s] {r.robot_id} 成功激活{label}! ({ts.rune_buff_timer_s:.0f}s)"
                     )
                 else:
-                    # Official RMUC: failed activation resets rune with short ~4s cooldown; window stays open!
                     r.rune_attempt_progress_s = -4.0
                     self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 能量机关击打失误 (冷却后可重试)")
         else:
             r.rune_attempt_progress_s = max(0.0, r.rune_attempt_progress_s - dt)
 
     def _defense_multiplier(self, r: RobotState) -> float:
+        """Official RMUC 2027 V1.0.0 Sec 5.6.4.1 non-stacking max() defense & vulnerability calculation."""
         ts = self.teams[r.team]
         opp_ts = self.teams["blue" if r.team == "red" else "red"]
         tb = self.rules["terrain_buffs"]
 
-        def_bonus = 0.0
-        node = self.graph.nodes[r.current_node_idx]
+        # Official Sec 5.6.4.7 / 5.6.4.8: Heavy robot invulnerable during Supply or Assembly (<= 45s cap)
+        if r.robot_class == "heavy" and not r.weakened:
+            own_sup = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_SUPPLY")]
+            if math.hypot(r.x - own_sup.x, r.y - own_sup.y) <= float(self.rules["supply_and_respawn"]["supply_radius_m"]):
+                return 0.0
+            if r.tech_core_progress_s > 0.0 and r.assembly_invuln_used_s < float(self.rules["tech_core"].get("assembly_invuln_cap_s", 45.0)):
+                return 0.0
+
+        # Non-stacking MAX across all defense sources (Sec 5.6.4.1)
+        max_def = 0.0
         if r.crossing_buff_timer_s > 0.0:
-            def_bonus += r.crossing_def_bonus if r.crossing_def_bonus > 0.0 else float(tb["crossing_def_bonus"])
-        if "highland" in node.tags and not r.is_moving:
-            def_bonus += float(tb["highland_def_bonus"])
+            max_def = max(max_def, r.crossing_def_bonus)
+        if self.is_at_central_highland_buff(r):
+            max_def = max(max_def, float(tb.get("central_highland_def_bonus", 0.25)))
+        if self.is_at_own_base_buff(r):
+            max_def = max(max_def, float(tb.get("base_buff_def_bonus", 0.50)))
+        if self.is_at_own_vantage(r):
+            max_def = max(max_def, float(tb.get("vantage_def_bonus", 0.50)))
         if self.is_at_own_active_fortress(r):
-            def_bonus += float(tb["fortress_def_bonus"])
+            max_def = max(max_def, float(tb.get("fortress_def_bonus", 0.50)))
+        if ts.rune_buff_timer_s > 0.0:
+            max_def = max(max_def, ts.rune_def_bonus)
+        max_def = max(max_def, self.team_tech_core_def_bonus(r.team))
+        # Official Sec 5.7.1: Heavy has 50% defense in first 3min before unlocking 42mm
+        if r.robot_class == "heavy" and not r.heavy_42mm_unlocked and self.t < 180.0:
+            max_def = max(max_def, float(self.rules["robot_classes"]["heavy"].get("early_def_bonus", 0.50)))
 
-        vuln_mult = 1.0
+        # Non-stacking MAX across all vulnerability sources (Sec 5.6.4.1)
+        max_vuln = 0.0
         if r.robot_class == "sentry":
-            _, _, s_def, s_vuln = self._sentry_stance_stats(r)
-            def_bonus += s_def
-            vuln_mult *= s_vuln
+            _, _, s_def, s_vuln, _ = self._sentry_stance_stats(r)
+            max_def = max(max_def, s_def)
+            max_vuln = max(max_vuln, s_vuln)
+        if opp_ts.radar_double_vuln_timer_s > 0.0:
+            max_vuln = max(max_vuln, opp_ts.radar_double_vuln_bonus)
+        if self.is_breaching_enemy_fortress(r):
+            max_vuln = max(max_vuln, float(self.rules["structures"].get("fortress_breach_enemy_vuln", 1.00)))
 
-        # Official RMUC additive defense capped at 75% damage reduction, multiplied by vulnerability
-        mult = max(0.25, 1.0 - min(0.75, def_bonus)) * vuln_mult
-        mult /= max(1.0, ts.rune_def_mult)
+        # Official formula: damage * (1 - max_def + max_vuln), floor 0.01 for Enhanced Defense 99% DR!
+        mult = max(0.01, 1.0 - max_def + max_vuln)
         if r.edge_type == "tunnel":
             mult *= float(self.rules["combat"]["tunnel_cover_mult"])
         if r.is_moving:
             mult *= float(self.rules["combat"]["moving_evasion_mult"])
-        if opp_ts.radar_double_vuln_timer_s > 0.0:
-            mult *= opp_ts.radar_double_vuln_mult
         return mult
 
     def _find_structure_target(self, r: RobotState, opp_team: str) -> Optional[Tuple[str, str, float]]:
@@ -1261,16 +1508,19 @@ class RMUC2027Engine:
                     return ("outpost", site_team, d)
 
         opp_ts = self.teams[opp_team]
+        opp_terr = self.territories.get(f"{opp_team}_outpost_territory")
         bnode = self.graph.nodes[self.graph.resolve_anchor(opp_team, "OWN_BASE")]
         d = math.hypot(bnode.x - r.x, bnode.y - r.y)
-        # Base is shootable if opponent's OWN outpost is not alive/owned by opponent, OR base armor forced open!
-        own_outpost_intact = opp_ts.outpost_alive and opp_ts.outpost_owner == opp_team
-        can_hit_base = (
-            (not own_outpost_intact)
-            or (opp_ts.base_force_open_timer_s > 0.0)
-            or (not self.rules["structures"]["base_outpost_invuln"])
+        # Official Sec 5.6.1: Base has 100% def while own Outpost Territory is in FULL control (unless armor forced open!)
+        base_invuln = (
+            self.rules["structures"]["base_outpost_invuln"]
+            and opp_terr is not None
+            and opp_terr.controller == opp_team
+            and opp_terr.status == "full_control"
+            and not opp_ts.base_armor_open
+            and opp_ts.base_force_open_timer_s <= 0.0
         )
-        if can_hit_base and d <= r.attack_range_m and self.graph.has_los(r.x, r.y, r.z, bnode.x, bnode.y, bnode.z):
+        if (not base_invuln) and d <= r.attack_range_m and self.graph.has_los(r.x, r.y, r.z, bnode.x, bnode.y, bnode.z):
             return ("base", opp_team, d)
         return None
 
@@ -1302,8 +1552,9 @@ class RMUC2027Engine:
 
         engagements: List[Tuple[RobotState, str, object, float]] = []
         for r in self.robots.values():
-            has_fortress_res = self.is_at_own_active_fortress(r) and self.teams[r.team].fortress_reserve_ammo > 0.5
-            if not r.alive or r.weakened or (r.ammo <= 0.5 and not has_fortress_res) or r.assembly_remaining_s > 0.0:
+            has_fortress_res = self.is_at_own_active_fortress(r) and self.fortress_reserve_remaining(r.team) > 0.5
+            heavy_locked = (r.robot_class == "heavy") and (not r.heavy_42mm_unlocked or r.tech_core_progress_s > 0.0)
+            if not r.alive or r.weakened or heavy_locked or (r.ammo <= 0.5 and not has_fortress_res):
                 continue
             # fire_intent == "interact": hold fire to focus on rune activation, fortress breach, or stealth sprint
             if r.fire_intent == "interact":
@@ -1334,24 +1585,30 @@ class RMUC2027Engine:
 
         for r, kind, target, dist in engagements:
             ts = self.teams[r.team]
+            st_cfg = self.rules["structures"]
             atk_mult = ts.rune_atk_mult
-            # Official RMUC cooling interaction:
-            # 1) External zone/tunnel cooling buffs take max() (non-stacking).
-            # 2) Sentry Defense Stance 1/3 cooling penalty MULTIPLIES after external buffs (cannot be bypassed by tunnel!).
-            # 3) Sentry Attack Stance cooling bonus takes max() with external cooling buffs.
+            # Official RMUC 2027 Table 5-28 & Sec 5.6.4.1 cooling interaction:
+            # 1) External cooling buffs take max() (non-stacking): tunnel 1.5x, rune 2-5x, fortress +w.
+            # 2) Sentry stances with cooling_is_penalty=True (defense/mobile & enhanced versions)
+            #    MULTIPLY 1/3 cooling AFTER external cooling buffs!
+            # 3) Sentry Attack / Enhanced Attack cooling bonus takes max() with external cooling buffs.
             zone_cooling = 1.0
             if r.tunnel_cooling_timer_s > 0.0:
-                zone_cooling = max(zone_cooling, 1.0 + float(tb.get("tunnel_cooling_atk_bonus", 0.25)))
-            if self.is_at_active_friendly_outpost_buff(r):
-                zone_cooling = max(zone_cooling, 1.0 + float(tb["outpost_buff_atk_bonus"]))
+                zone_cooling = max(zone_cooling, float(tb.get("tunnel_cooling_mult", 1.50)))
+            if ts.rune_buff_timer_s > 0.0 and ts.rune_cooling_mult > 1.0:
+                zone_cooling = max(zone_cooling, ts.rune_cooling_mult)
             if self.is_at_own_active_fortress(r):
-                loss_frac = max(0.0, (ts.base_max_hp - ts.base_hp) / max(1.0, ts.base_max_hp))
-                f_cool = min(float(self.rules["structures"].get("fortress_max_cooling_atk_bonus", 0.30)), loss_frac * 0.40)
-                zone_cooling = max(zone_cooling, 1.0 + f_cool)
+                delta = max(0.0, ts.base_max_hp - ts.base_min_hp)
+                w_cool = min(
+                    float(st_cfg.get("fortress_cooling_max_w", 75.0)),
+                    math.floor(delta / max(1.0, float(st_cfg.get("fortress_cooling_div", 80.0)))),
+                )
+                # Base cooling rate = 30/s for auto sentry -> +w increases cooling factor by (30+w)/30
+                zone_cooling = max(zone_cooling, 1.0 + (w_cool / 30.0) * 0.45)
 
             if r.robot_class == "sentry":
-                _, s_dps, _, _ = self._sentry_stance_stats(r)
-                if r.stance == "defense":
+                _, s_dps, _, _, cool_pen = self._sentry_stance_stats(r)
+                if cool_pen:
                     cooling_mult = zone_cooling * s_dps
                 else:
                     cooling_mult = max(zone_cooling, s_dps)
@@ -1361,11 +1618,16 @@ class RMUC2027Engine:
 
             range_factor = 1.0 if dist <= 4.5 else max(0.55, 1.0 - 0.45 * (dist - 4.5) / max(1.0, r.attack_range_m - 4.5))
             ammo_cost = r.ammo_per_s * dt
-            # Official RMUC: occupying own active fortress consumes fortress reserve ammo BEFORE own hopper!
-            if self.is_at_own_active_fortress(r) and ts.fortress_reserve_ammo > 0.0:
-                from_res = min(ts.fortress_reserve_ammo, ammo_cost)
-                ts.fortress_reserve_ammo -= from_res
-                ammo_cost -= from_res
+            # Official Sec 5.6.4.9: occupying own active fortress consumes reserve ammo pool N BEFORE own hopper!
+            # 17mm = 1 reserve/rd; 42mm = 10 reserve/rd.
+            if self.is_at_own_active_fortress(r):
+                res_rem = self.fortress_reserve_remaining(r.team)
+                if res_rem > 0.0:
+                    res_per_rd = 10.0 if r.robot_class == "heavy" else 1.0
+                    rds_from_res = min(ammo_cost, res_rem / res_per_rd)
+                    ts.fortress_reserve_ammo_used += rds_from_res * res_per_rd
+                    ts.fortress_reserve_ammo = self.fortress_reserve_remaining(r.team)
+                    ammo_cost -= rds_from_res
             if ammo_cost > 0.0:
                 r.ammo = max(0.0, r.ammo - ammo_cost)
             r.time_since_combat_s = 0.0
@@ -1425,7 +1687,13 @@ class RMUC2027Engine:
             elif kind == "outpost":
                 site_team: str = target  # type: ignore[assignment]
                 site_ts = self.teams[site_team]
-                dmg = r.dps_structure * atk_mult * range_factor * dt
+                owner_ts = self.teams[site_ts.outpost_owner]
+                # Official Sec 5.6.3 & Table 5-12: Outpost inherits owner's Rune & Tech Core Lv.3/4 defense!
+                struct_def = max(
+                    owner_ts.rune_def_bonus if owner_ts.rune_buff_timer_s > 0.0 else 0.0,
+                    self.team_tech_core_def_bonus(site_ts.outpost_owner),
+                )
+                dmg = r.dps_structure * atk_mult * range_factor * max(0.25, 1.0 - struct_def) * dt
                 site_ts.outpost_hp = max(0.0, site_ts.outpost_hp - dmg)
                 r.damage_dealt_structures += dmg
                 if r.robot_id == f"{self.agent_team}_sentry":
@@ -1438,6 +1706,13 @@ class RMUC2027Engine:
                     site_ts.outpost_alive = False
                     if site_ts.outpost_owner == site_team:
                         site_ts.outpost_ever_destroyed = True
+                    # Official Table 5-21: destroying an outpost flips full_control -> temp_control (or temp -> full!)
+                    terr = self.territories.get(f"{site_team}_outpost_territory")
+                    if terr is not None:
+                        if terr.controller == site_ts.outpost_owner and terr.status == "full_control":
+                            terr.status = "temp_control"
+                        elif terr.controller == r.team and terr.status == "temp_control":
+                            terr.status = "full_control"
                     r.outposts_destroyed += 1
                     if r.robot_id == f"{self.agent_team}_sentry":
                         self.step_stats["sentry_outpost_destroyed"] += 1.0
@@ -1447,15 +1722,12 @@ class RMUC2027Engine:
                 opp_team = target  # type: ignore[assignment]
                 opp_ts = self.teams[opp_team]
                 st = self.rules["structures"]
-                opp_terr = self.territories[f"{opp_team}_outpost_territory"]
-                base_mult = 1.0
-                # Base defense buff applies ONLY when armor is NOT forced open by fortress breach/dart
-                if (
-                    opp_terr.controller == opp_team
-                    and opp_terr.status == "full_control"
-                    and opp_ts.base_force_open_timer_s <= 0.0
-                ):
-                    base_mult *= 1.0 - float(st["base_full_control_def_buff"])
+                # Official Sec 5.6.3 & Table 5-12: Base inherits Rune & Tech Core Lv.3/4 defense!
+                base_def = max(
+                    opp_ts.rune_def_bonus if opp_ts.rune_buff_timer_s > 0.0 else 0.0,
+                    self.team_tech_core_def_bonus(opp_team),
+                )
+                base_mult = max(0.25, 1.0 - base_def)
                 if opp_ts.base_armor_open or opp_ts.base_force_open_timer_s > 0.0:
                     base_mult *= float(st["base_armor_open_vuln_mult"])
 
@@ -1479,13 +1751,19 @@ class RMUC2027Engine:
         victim.tech_core_progress_s = 0.0
         victim.rune_attempt_progress_s = 0.0
         victim.remote_heal_pending_s = 0.0
-        # Official RMUC respawn duration formula: round(10 + elapsed / 10 + 20 * buyback_count)
+        # Official Table 5-26: Terrain-crossing temporary buffs are cleared upon death!
+        victim.crossing_buff_timer_s = 0.0
+        victim.crossing_def_bonus = 0.0
+        victim.crossing_buff_source = "none"
+        victim.tunnel_cooling_timer_s = 0.0
+        # Official Sec 5.3.2 & Table 5-19: round((10 + elapsed / 10 + 20 * buybacks) / lambda)
         raw_respawn = (
             float(sr["respawn_base_s"])
             + self.t / float(sr.get("respawn_elapsed_div", 10.0))
             + float(sr.get("respawn_buyback_penalty_s", 20.0)) * victim.buyback_count
         )
-        victim.respawn_timer_s = float(min(float(sr["respawn_max_s"]), round(raw_respawn)))
+        lam = self.base_logistics_lambda(victim.team)
+        victim.respawn_timer_s = float(min(float(sr["respawn_max_s"]), round(raw_respawn / max(0.5, lam))))
         killer.kills += 1
         if killer.robot_id == f"{self.agent_team}_sentry":
             self.step_stats["sentry_kills"] += 1.0
@@ -1494,11 +1772,15 @@ class RMUC2027Engine:
         self.step_events.append(f"[{self.t:.0f}s] {killer.robot_id} 击毁 {victim.robot_id}")
 
     def _tick_territories_and_outpost_rebuild(self, dt: float) -> None:
+        """Official Sec 5.6.2 (Table 5-20 / 5-21): 2 Outpost Territories & 2 Base Territories.
+        5s continuous capture, equal decay on leave, pause on contest;
+        holding BOTH Outpost Territories = +1 ctrl/s; holding BOTH Base Territories = +3 ctrl/s."""
         tcfg = self.rules["territory"]
         st = self.rules["structures"]
         rad = float(tcfg["activation_radius_m"])
         cap_s = float(tcfg["capture_time_s"])
         reclaim_s = float(tcfg["reclaim_time_s"])
+        decay_mult = float(tcfg.get("decay_rate_mult", 1.0))
 
         for terr in self.territories.values():
             red_active = False
@@ -1538,41 +1820,29 @@ class RMUC2027Engine:
                         else:
                             self.step_stats["territory_flipped_against_us"] += 1.0
 
-                        # Official RMUC 2027 Outpost Rebuild: flipping a destroyed outpost's territory
-                        # rebuilds that outpost for the capturing team with 500 HP (repeatable, no limit)!
-                        site_ts = self.teams[terr.home_team]
-                        if st.get("outpost_rebuild_enabled", True) and not site_ts.outpost_alive:
-                            site_ts.outpost_alive = True
-                            site_ts.outpost_owner = sole_team
-                            site_ts.outpost_hp = float(st.get("outpost_rebuild_hp", 500.0))
-                            self.step_events.append(
-                                f"[{self.t:.0f}s] {sole_team.upper()} 重建 {terr.home_team.upper()} 侧前哨站 ({site_ts.outpost_hp:.0f} HP)!"
-                            )
+                        # Official Sec 5.6.1 Outpost Rebuild: flipping a destroyed outpost territory rebuilds at 500 HP!
+                        if "outpost" in terr.name:
+                            site_ts = self.teams[terr.home_team]
+                            if st.get("outpost_rebuild_enabled", True) and not site_ts.outpost_alive:
+                                site_ts.outpost_alive = True
+                                site_ts.outpost_owner = sole_team
+                                site_ts.outpost_hp = float(st.get("outpost_rebuild_hp", 500.0))
+                                self.step_events.append(
+                                    f"[{self.t:.0f}s] {sole_team.upper()} 重建 {terr.home_team.upper()} 侧前哨站 ({site_ts.outpost_hp:.0f} HP)!"
+                                )
                 else:
-                    terr.capture_progress_s = max(0.0, terr.capture_progress_s - 0.5 * dt)
+                    terr.capture_progress_s = max(0.0, terr.capture_progress_s - decay_mult * dt)
 
-            ctrl_ts = self.teams[terr.controller]
-            if terr.controller == terr.home_team:
-                ctrl_ts.control_degree += float(tcfg["control_rate_own_full"]) * dt
-            else:
-                ctrl_ts.control_degree += float(tcfg["control_rate_enemy_temp"]) * dt
+        # Official Sec 5.6.2 Control Degree accrual:
+        r_out = self.territories.get("red_outpost_territory")
+        b_out = self.territories.get("blue_outpost_territory")
+        if r_out is not None and b_out is not None and r_out.controller == b_out.controller:
+            self.teams[r_out.controller].control_degree += float(tcfg.get("control_rate_both_outposts", 1.0)) * dt
 
-        cb_nodes = [
-            self.graph.node_by_id["R_CENTRAL_BUFF"],
-            self.graph.node_by_id["B_CENTRAL_BUFF"],
-        ]
-        red_c = sum(
-            1 for r in self.robots.values() if r.alive and not r.weakened and r.team == "red"
-            and any(math.hypot(r.x - n.x, r.y - n.y) <= rad for n in cb_nodes)
-        )
-        blue_c = sum(
-            1 for r in self.robots.values() if r.alive and not r.weakened and r.team == "blue"
-            and any(math.hypot(r.x - n.x, r.y - n.y) <= rad for n in cb_nodes)
-        )
-        if red_c > blue_c:
-            self.teams["red"].control_degree += float(tcfg["control_rate_central_bonus"]) * dt
-        elif blue_c > red_c:
-            self.teams["blue"].control_degree += float(tcfg["control_rate_central_bonus"]) * dt
+        r_base = self.territories.get("red_base_territory")
+        b_base = self.territories.get("blue_base_territory")
+        if r_base is not None and b_base is not None and r_base.controller == b_base.controller:
+            self.teams[r_base.controller].control_degree += float(tcfg.get("control_rate_both_bases", 3.0)) * dt
 
     def _apply_belief_update(self, b: EnemyBelief, nx: float, ny: float, is_direct_los: bool, is_radar: bool) -> None:
         """Update enemy belief position + compute estimated velocity and base closing speed."""

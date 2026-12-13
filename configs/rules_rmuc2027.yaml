@@ -1,178 +1,200 @@
-# RMUC 2027 Official Rule-Aligned Tactical Simulation Rules (v5.0)
-# Ground 4v4: Heavy (Tech Core + 42mm) + 2 Infantry + Sentry
-# Strictly aligned with RMUC 2026/2027 official rules:
-# - Sentry stances: free switch, 5s CD, 180s cumulative decay, +25% attack vuln, half chassis power
-# - Tech Core Lv.1-4: permanent natural gold/10s income (+5/+10/+15/+50 per 10s)
-# - Official base gold economy (200-400 init, +50/min, +150 final min) & 0 starting ammo for infantry/heavy
-# - Official 6s out-of-combat, 10%/25% supply heal, modest outpost heal, 6s delayed OOC remote heal
-# - Official Fortress buff point (activates after first outpost destruction: 50% def, cooling, 300 reserve ammo)
-# - Official RMUC 2027 Outpost Territory rebuild (rebuilds at 500 HP for capturing team, repeatable)
-# - Official respawn timer with 4x speed at supply or base<2000 HP, 10% HP Weakened respawn, 30s invuln
+# RMUC 2027 Official V1.0.0 (2026.10.15) Rule-Aligned Tactical Simulation Rules (v6.0)
+# Ground 4v4: Heavy (Tech Core + Modular 42mm) + 2 Infantry + Auto Sentry
+# Strictly aligned with official RMUC 2027 V1.0.0 Rulebook:
+# - Base HP = 10,000, Outpost HP = 1,000 (Rebuild = 500), Logistics attenuation lambda = 1 - Delta/20000
+# - 4 Territories: 2 Outpost Territories (Outpost + Central Buff) & 2 Base Territories (Base + Fortress)
+#   5s continuous capture (equal decay on leave, pause on contest); 2/2 Outposts = +1/s, 2/2 Bases = +3/s
+# - 6 Official Tunnels (3/half: Highway, Near-Highland, Far-Highland ex-Fly-Ramp) + 50% Defense Combo
+# - High Vantage Point (制高点, 50% def + ammo buy) & Base Buff (50% def + ammo buy + cure Weakened)
+# - Fortress Buff (active when own Outpost Territory NOT controlled by own team):
+#   50% def, cooling w=min(75, floor(Delta/80)), reserve ammo N=min(500, 100+floor(Delta/15));
+#   enemy breach after 3min & outpost lost: +100% vuln, 10s hold (3s pause retention) unfolds base armor
+# - Auto Sentry (400 HP, 260 heat, 30/s cooling, 100W):
+#   3 Normal stances (5s CD, 180s decay) + 3 Enhanced stances (15s independent cumulative cap each!)
+#   Mobile stance default: 1.5x power + 25% vuln + 1/3 cooling!
+# - Official Economy (Table 5-6/5-7): 800 init + [100x5, 300] periodic; Tech Core Lv.1-4 (+40/+20/+20/+40 per 10s,
+#   Lv.3 permanent 25% team def + 42mm unlock, Lv.4 permanent 50% team def)
+# - Official Healing & Respawn (5.3): Supply 10%/25%*lambda; Outpost = 50% of Supply rate;
+#   4x respawn speed at Supply OR base < 4000; Weakened cured at Supply, Base, OR friendly Outpost!
 
 match:
   duration_s: 420.0                 # 7-minute standard RMUC match
-  decisive_unlock_s: 300.0          # 300s (5-min) decisive threshold per RMUC 2027 Q&A
+  decisive_unlock_s: 300.0          # 300s (5-min) baseline Heavy 42mm unlock & endgame threshold
   sim_dt_s: 0.2                     # Internal physics/combat tick (5 Hz)
   decision_dt_s: 1.0                # Tactical decision macro-step (1 Hz)
 
 structures:
-  base_max_hp: 5000.0
-  base_armor_open_hp: 2000.0        # Base armor unfolds <= 2000 HP -> takes extra damage & triggers 4x respawn
+  base_max_hp: 10000.0              # Official RMUC 2027 V1.0.0 Sec 5.6.1
+  base_armor_open_hp: 4000.0        # Official Sec 5.3.2: base < 4000 triggers 4x respawn acceleration
   base_armor_open_vuln_mult: 1.25
-  base_outpost_invuln: true         # While own outpost (owned by own team) is alive, base is invulnerable to direct gunfire
-  base_full_control_def_buff: 0.40  # 40% damage reduction while own outpost territory is fully controlled
-  fortress_breach_time_s: 4.0       # Continuous enemy presence at base/fortress forces base armor open
-  fortress_breach_duration_s: 25.0  # Duration base armor stays forced open & defense buff suppressed
+  base_outpost_invuln: true         # Official Sec 5.6.1: 100% base def while own Outpost Territory is in FULL control
+  base_full_control_def_buff: 1.00  # 100% defense while own Outpost Territory is fully controlled
+  base_logistics_divisor: 20000.0   # Official Table 5-19: lambda = 1 - Delta / 20000
+  fortress_breach_unlock_s: 180.0   # Official Sec 5.6.4.9: enemy fortress breach unlocked at 3 min (180s)
+  fortress_breach_time_s: 10.0      # Official Sec 5.6.4.9: 10s hold unfolds base armor
+  fortress_breach_retain_s: 3.0     # Official Sec 5.6.4.9: progress pauses/retained 3s on leave/death
+  fortress_breach_enemy_vuln: 1.00  # Official Sec 5.6.4.9: +100% vulnerability while breaching enemy fortress
+  fortress_breach_duration_s: 420.0 # Permanent base armor unfold once breached
   fortress_breach_radius_m: 2.0
-  fortress_reserve_ammo: 300.0      # Official RMUC: reserve 17mm ammo pool while holding own active fortress
-  fortress_max_cooling_atk_bonus: 0.30 # Scaling cooling/DPS bonus based on base HP lost (non-stacking max)
-  outpost_max_hp: 1500.0
-  outpost_rebuild_enabled: true     # RMUC 2027: capturing destroyed outpost territory rebuilds outpost for capturer
+  fortress_reserve_ammo_base: 100.0 # Official Sec 5.6.4.9: N = min(500, 100 + floor(Delta/15))
+  fortress_reserve_ammo_max: 500.0
+  fortress_reserve_ammo_div: 15.0
+  fortress_cooling_div: 80.0        # Official Sec 5.6.4.9: w = min(75, floor(Delta/80))
+  fortress_cooling_max_w: 75.0
+  outpost_max_hp: 1000.0            # Official RMUC 2027 V1.0.0 Sec 5.6.1
+  outpost_rebuild_enabled: true     # Official Sec 5.6.1: flipping destroyed outpost territory rebuilds outpost
   outpost_rebuild_hp: 500.0         # Official RMUC 2027 rebuilt outpost HP = 500
 
 territory:
-  # RMUC 2027 Outpost Territory (前哨阵地) = Outpost Buff Point + Central Highland Buff Point
-  capture_time_s: 5.0
-  reclaim_time_s: 5.0
-  activation_radius_m: 1.6
-  control_rate_own_full: 0.5        # Control degree / s when holding own outpost territory
-  control_rate_enemy_temp: 1.0      # Control degree / s when holding enemy outpost territory
-  control_rate_central_bonus: 0.25  # Extra control degree / s for dominating central highland
+  # Official Sec 5.6.2 (Table 5-20 / 5-21):
+  # Outpost Territory = Outpost Buff + Central Highland Buff
+  # Base Territory = Base Buff + Fortress Buff
+  capture_time_s: 5.0               # 5s continuous activation flips control
+  reclaim_time_s: 5.0               # 5s continuous activation reclaims control
+  decay_rate_mult: 1.0              # Equal decay speed on leave (pause when contested)
+  activation_radius_m: 1.8
+  control_rate_both_outposts: 1.0   # Official: +1 control/s when controlling BOTH Outpost Territories
+  control_rate_both_bases: 3.0      # Official: +3 control/s when controlling BOTH Base Territories
 
-# Dart System (飞镖系统：全场比赛每方总计最多发射 4 发)
+# Dart System (Sec 5.7.3: max 4 darts per team per match)
 darts:
   enabled: true
   total_darts_per_match: 4          # Hard cap: 4 darts total per team per match
   window_range_s: [65.0, 340.0]     # Random launch window(s) across the match (1x4 or 2x2)
   salvo_interval_s: 2.0
-  damage_base: 320.0                # Damage per dart hit on base
-  damage_outpost: 380.0             # Damage per dart hit on outpost
-  outpost_buff_disable_s: 18.0      # Per 2027 Q&A: dart disables outpost buff effect only, not territory control
-  base_armor_force_open_s: 15.0     # Base dart hit temporarily exposes base armor
+  damage_base: 500.0                # Scaled for 10,000 HP base
+  damage_outpost: 350.0             # Damage per dart hit on 1,000 HP outpost
+  outpost_buff_disable_s: 30.0      # Official Sec 5.7.3: dart hit disables outpost/base buff for 30s
+  base_armor_force_open_s: 30.0     # Dart hit exposes base armor
   quality_profiles:
     offline: {hit_prob: 0.0, weight: 0.15}
     weak:    {hit_prob: 0.25, weight: 0.30}
     medium:  {hit_prob: 0.50, weight: 0.35}
     strong:  {hit_prob: 0.78, weight: 0.20}
 
-# Energy Mechanisms / Runes (小能量机关 & 大能量机关)
+# Official RMUC 2027 Energy Mechanisms (Sec 5.6.3, Table 5-22 / 5-23)
 energy_mechanism:
   enabled: true
   small_rune:
-    windows_s: [[60.0, 95.0], [135.0, 170.0]]
+    # Charges granted at 0:00 and 1:30 (usable before 3:00 / 180s)
+    windows_s: [[5.0, 88.0], [92.0, 178.0]]
     activation_time_s: 5.0
-    duration_s: 35.0
-    atk_mult: 1.45
-    def_mult: 1.15
-    control_bonus: 12.0
+    duration_s: 45.0                # Official: 45s duration
+    atk_mult: 1.00                  # Official small rune: 25% defense for all robots + outpost + base
+    def_bonus: 0.25
+    cooling_mult: 1.00
+    control_bonus: 0.0
   large_rune:
-    windows_s: [[215.0, 255.0], [310.0, 355.0]]
+    # Charges granted at 3:00, 4:15, 5:30 (180s, 255s, 330s)
+    windows_s: [[182.0, 250.0], [257.0, 325.0], [332.0, 405.0]]
     activation_time_s: 6.5
-    duration_s: 45.0
-    atk_mult: 1.85
-    def_mult: 1.40
-    control_bonus: 25.0
+    duration_s: 45.0                # Official Table 5-23: 30-60s based on arms lit
+    atk_mult: 2.00                  # Official Table 5-22: 150%-300% scaled by team skill/ring
+    def_bonus: 0.25                 # Official: 25% (or 50% at 9-10 ring)
+    cooling_mult: 2.00              # Official: 2x-5x cooling
+    control_bonus: 0.0
   team_skill_range: [0.35, 0.92]
 
-# Official RMUC 2027 Terrain & Crossing Buffs (Pure 2027 — NO Fly-Ramp)
+# Official RMUC 2027 V1.0.0 Terrain & Crossing Buffs (Sec 5.6.4, Table 5-27)
+# Non-stacking max() for same buff category; chaining 2 distinct crossing buffs upgrades to 50% defense!
 terrain_buffs:
-  crossing_buff_duration_s: 6.0     # Fallback generic duration
-  crossing_def_bonus: 0.20
-  crossing_speed_bonus: 0.08
-  # RMUC 2027 specific terrain crossing buffs (per RMU 2027 Q&A):
-  tunnel_def_bonus: 0.50            # RMUC 2027 Tunnel Crossing: 50% defense for 10s
+  crossing_buff_duration_s: 6.0
+  crossing_def_bonus: 0.25
+  crossing_speed_bonus: 0.06
+  # Official Table 5-27 Tunnel Buffs:
+  tunnel_def_bonus: 0.00            # Crawl-Tunnel (end-inner-end): 1.5x cooling (120s); upgrades to 50% def on Combo!
   tunnel_def_duration_s: 10.0
-  tunnel_cooling_atk_bonus: 0.25    # RMUC 2027 Tunnel Crossing: 1.5x cooling/DPS boost for 120s!
+  tunnel_cooling_mult: 1.50         # Official: 1.5x heat cooling for 120s
   tunnel_cooling_duration_s: 120.0
-  vault_tunnel_def_bonus: 0.50      # RMUC 2027 Vault-Tunnel Crossing: 50% defense for 10s
-  vault_tunnel_duration_s: 10.0
-  highland_cross_def_bonus: 0.25    # RMUC 2027 Highland Crossing (low->high): 25% defense for 30s
+  vault_tunnel_def_bonus: 0.25      # Vault-Tunnel (end-end): 25% defense for 30s
+  vault_tunnel_duration_s: 30.0
+  highland_cross_def_bonus: 0.25    # Highland Crossing (low->high): 25% defense for 30s
   highland_cross_duration_s: 30.0
-  highway_cross_def_bonus: 0.25     # RMUC 2027 Highway Crossing: 25% defense for 5s (15s anti-farm CD)
+  highway_cross_def_bonus: 0.25     # Highway Crossing: 25% defense for 5s (15s CD)
   highway_cross_duration_s: 5.0
   highway_cross_cooldown_s: 15.0
-  highland_def_bonus: 0.20          # Holding trapezoid/ring/central highland
-  fortress_def_bonus: 0.50          # Official RMUC: 50% defense bonus inside own ACTIVE fortress (after outpost falls)
-  outpost_buff_atk_bonus: 0.20      # Cooling/output boost while standing on own active outpost buff point (non-stacking max)
+  combo_crossing_def_bonus: 0.50    # Official Sec 5.6.4.5: chaining 2 distinct crossing buffs -> 50% defense!
+  # Official Continuous Zone Buffs (non-stacking max):
+  central_highland_def_bonus: 0.25  # Sec 5.6.4.4: Central Highland buff point = 25% defense
+  base_buff_def_bonus: 0.50         # Sec 5.6.4.2: Own Base buff point = 50% defense + ammo buy + cure Weakened
+  vantage_def_bonus: 0.50           # Sec 5.6.4.3: Own High Vantage Point (制高点) = 50% defense + ammo buy
+  fortress_def_bonus: 0.50          # Sec 5.6.4.9: Own Active Fortress = 50% defense + cooling + reserve ammo
+  highland_def_bonus: 0.25
 
-# Official RMUC Tech Core Assembly & Realistic Team Skill Distribution (Lv.1 -> Lv.4 sequential)
+# Official RMUC 2027 V1.0.0 Tech Core Assembly (Sec 5.4.3, Table 5-11 / 5-12 & Sec 5.6.4.7)
 tech_core:
   enabled: true
   max_level: 4
-  exchange_time_s: 16.0             # Fallback base time
-  # Per-level mechanical difficulty time (scaled per-team by speed_scale in [0.75, 1.45]):
-  exchange_times_by_level_s: [14.0, 24.0, 36.0, 50.0]
-  # Per-team realistic max capable level distribution [Lv.0, Lv.1, Lv.2, Lv.3, Lv.4]:
-  # Most RMUC teams cap out at Lv.2-Lv.3; only ~12% elite teams attempt Lv.4!
+  unlock_times_s: [0.0, 60.0, 120.0, 180.0]           # Official Table 5-11: Lv.1 0m, Lv.2 1m, Lv.3 2m, Lv.4 3m
+  exchange_times_by_level_s: [14.0, 22.0, 32.0, 42.0] # Per-level mechanical difficulty time
+  # Realistic per-team skill cap distribution [Lv.0, Lv.1, Lv.2, Lv.3, Lv.4]:
   team_cap_level_probs: [0.05, 0.10, 0.35, 0.38, 0.12]
   team_speed_scale_range: [0.75, 1.45]
-  # Intrinsic mechanical failure probability per attempt (Lv.4 has ~30% fail rate -> -25g/10s penalty!)
-  level_fail_probs: [0.02, 0.06, 0.14, 0.30]
-  cooldown_s: 28.0
-  retry_cooldown_s: 12.0
+  level_fail_probs: [0.02, 0.06, 0.14, 0.28]
+  cooldown_s: 18.0
+  retry_cooldown_s: 10.0
+  assembly_invuln_cap_s: 45.0                         # Official Sec 5.6.4.7: up to 45s cumulative invuln per tier
   interrupt_damage_threshold: 100.0
   income_interval_s: 10.0
-  # Official per-level permanent natural gold/10s & first-time completion bonus:
-  level_income_per_10s: [5.0, 10.0, 15.0, 50.0]
-  level_first_bonus_gold: [5.0, 25.0, 15.0, 0.0]
-  lv4_fail_penalty_per_10s: 25.0
-  lv4_fail_penalty_duration_s: 60.0
+  # Official Table 5-12: permanent natural gold/10s & permanent team-wide defense buff (robots+outpost+base)!
+  level_income_per_10s: [40.0, 20.0, 20.0, 40.0]
+  level_first_bonus_gold: [0.0, 0.0, 0.0, 0.0]
+  level_team_def_bonus: [0.00, 0.00, 0.25, 0.50]      # Lv.3 -> 25% permanent def; Lv.4 -> 50% permanent def!
+  lv4_fail_penalty_per_10s: 0.0                       # Removed in V1.0.0
+  lv4_fail_penalty_duration_s: 0.0
 
 supply_and_respawn:
-  supply_radius_m: 2.0
-  # Official RMUC healing rules:
-  # - Out-of-Combat (OOC): 6 consecutive seconds without firing OR taking damage
-  # - Own Supply Zone: 10% max HP/s always; >=240s (4 min) + OOC jumps to 25% max HP/s
-  # - Own Outpost Buff Point (when alive & owned & not dart-disabled): modest 3% max HP/s + cooling + ammo buy
+  supply_radius_m: 2.2
+  # Official Sec 5.3.1 Healing Rules (scaled by base logistics coefficient lambda = 1 - Delta/20000):
   out_of_combat_delay_s: 6.0
-  supply_base_heal_frac_per_s: 0.10
+  supply_base_heal_frac_per_s: 0.10        # 10%/s * lambda always at own Supply
   supply_ooc_4min_time_s: 240.0
-  supply_ooc_4min_heal_frac_per_s: 0.25
-  outpost_heal_frac_per_s: 0.03
-  out_of_combat_heal_per_s: 2.0
-  ammo_per_s: 75.0
-  # Official RMUC in-place respawn + Weakened state:
+  supply_ooc_4min_heal_frac_per_s: 0.25    # 25%/s * lambda at own Supply when >=4min & OOC
+  outpost_heal_ratio_of_supply: 0.50       # Official Sec 5.3.1: 50% of current Supply heal rate (5% / 12.5% * lambda)
+  out_of_combat_heal_per_s: 0.0            # Official: no passive OOC heal outside Supply/Outpost
+  ammo_per_s: 80.0
+  # Official Sec 5.3.2 In-Place Respawn + Weakened State:
   respawn_in_place: true
-  respawn_hp_frac: 0.10             # Official RMUC: revives in place at 10% HP in Weakened state
-  weakened_speed_mult: 0.72         # Power-limited speed while Weakened
-  # Official formula: round(10 + elapsed_s / 10 + 20 * buyback_count)
+  respawn_hp_frac: 0.10                    # 10% HP in Weakened state
+  weakened_speed_mult: 0.72
+  # Official formula: round((10 + elapsed / 10 + 20 * buybacks) / lambda)
   respawn_base_s: 10.0
   respawn_elapsed_div: 10.0
   respawn_buyback_penalty_s: 20.0
-  respawn_max_s: 70.0
-  respawn_accel_mult: 4.0           # Official RMUC: 4x respawn speed at OWN_SUPPLY or when base < 2000 HP
-  respawn_invuln_s: 30.0            # Official RMUC: 30s invuln on free respawn (min 10s even after curing Weakened)
+  respawn_max_s: 90.0
+  respawn_accel_mult: 4.0                  # Official Sec 5.3.2: 4x speed at OWN_SUPPLY or base_hp < 4000
+  respawn_invuln_s: 30.0                   # 30s invuln (min 10s even after curing Weakened)
   respawn_min_invuln_after_cure_s: 10.0
 
-# Official RMUC Team Shared Gold Economy & 0x0120 Autonomous Buyback / Remote Heal
+# Official RMUC 2027 V1.0.0 Shared Team Gold Economy (Sec 5.4.1, Table 5-6 & Table 5-7)
 economy:
   enabled: true
-  initial_gold: 300.0
-  initial_gold_range: [200.0, 400.0] # Official RMUC initial gold range (200-400)
+  initial_gold: 800.0                      # Official Table 5-6: 800 initial gold
+  initial_gold_range: [780.0, 820.0]       # Tight jitter around official 800
   periodic_interval_s: 60.0
-  # Official RMUC base periodic gold: +50/min (min 1-5) + 150 at final minute (min 6)
-  periodic_grants: [50.0, 50.0, 50.0, 50.0, 50.0, 150.0]
-  ammo_17mm_gold_cost: 1.0          # Official RMUC: 10 gold / 10 rounds (17mm)
-  ammo_42mm_gold_cost: 10.0         # Official RMUC: 10 gold / 1 round (42mm)
-  # 0x0120 Buyback (Immediate Revive): 100% HP, NO Weakened, 3s invuln, 4s double power
-  buyback_base_cost: 100.0
-  buyback_time_cost_rate: 0.35
-  buyback_count_cost_step: 60.0
-  buyback_invuln_s: 3.0
+  # Official Table 5-6: +100 at 05:59, 04:59, 03:59, 02:59, 01:59 and +300 at 00:59
+  periodic_grants: [100.0, 100.0, 100.0, 100.0, 100.0, 300.0]
+  ammo_17mm_gold_cost: 1.0                 # 10 gold / 10 rounds (max 1000 rds/team)
+  ammo_42mm_gold_cost: 10.0                # 10 gold / 1 round (max 100 rds/team)
+  # Official Table 5-7 Buyback: ceil(elapsed/60)*80 + level*20 (Sentry = Lv.1 -> +20)
+  buyback_min_step_cost: 80.0
+  buyback_level_cost: 20.0
+  buyback_invuln_s: 3.0                    # 3s weak+invuln, 100% HP, 4s 2x power (<=200W)
   buyback_speed_boost_s: 4.0
   buyback_speed_boost_mult: 1.35
-  # 0x0120 Remote Heal: MUST be Out-of-Combat (6s) + 6s pending delay (cancelled with no refund if hit/killed!)
-  remote_heal_cost: 150.0
-  remote_heal_hp_frac: 0.50
+  # Official Table 5-7 Remote Heal: 50 + ceil(elapsed/60)*20, heals 60%*lambda HP after 6s OOC delay
+  remote_heal_base_cost: 50.0
+  remote_heal_min_step_cost: 20.0
+  remote_heal_hp_frac: 0.60
   remote_heal_delay_s: 6.0
-  remote_heal_cooldown_s: 35.0
-  remote_heal_max_uses: 3
+  remote_heal_cooldown_s: 30.0
+  remote_heal_max_uses: 5
 
 combat:
   close_elev_dist_m: 3.8
   close_elev_dps_mult: 0.76
   moving_evasion_mult: 0.88
-  tunnel_cover_mult: 0.70
+  tunnel_cover_mult: 0.72
   focus_fire_synergy: 1.06
 
 # Chassis capability profiles (构型能力标签)
@@ -198,81 +220,133 @@ chassis_configs:
     speed_mult: 1.03
     hp_mult: 0.90
 
-# 4v4 Ground Roster (重装 + 两台步兵 + 哨兵)
+# 4v4 Ground Roster (Table 5-16 / 5-17 / 3-6)
 robot_classes:
   heavy:
     label: "重装"
-    max_hp: 450.0
+    max_hp: 400.0                   # Official Table 5-16: 400 -> 450 (Lv1) -> 500 (Lv2) -> 600 (Lv3/42mm)
     speed_mps: 1.75
-    ammo_max: 40.0                  # 42mm big projectiles (starts at 0, bought with gold)
+    ammo_max: 40.0
     initial_ammo: 0.0
-    ammo_per_s: 0.65
-    dps_robot: 48.0
-    dps_structure: 115.0
-    attack_range_m: 9.5
-    vision_range_m: 11.0
-    assembly_time_s: 12.0           # Initial 42mm launcher assembly
+    ammo_per_s: 0.70
+    dps_robot: 55.0
+    dps_structure: 165.0            # 42mm siege cannon vs 10,000 HP base / 1,000 HP outpost
+    attack_range_m: 9.8
+    vision_range_m: 11.5
+    assembly_time_s: 10.0           # Workbench 42mm installation once unlocked
+    early_def_bonus: 0.50           # Official Sec 5.7.1: 50% def in first 3min before 42mm installed
     allowed_configs: ["standard"]
     default_config: "standard"
   infantry:
     label: "步兵"
-    max_hp: 250.0
+    max_hp: 250.0                   # Mid-level representative infantry HP (Table 5-17: 150-400)
     speed_mps: 2.85
-    ammo_max: 150.0                 # Realistic 17mm per-trip refill cap (bought with team gold)
+    ammo_max: 150.0
     initial_ammo: 0.0
-    ammo_per_s: 3.8                 # Official 17mm heat-limited sustained fire rate (~38 heat/s / 10 heat/rd)
+    ammo_per_s: 3.6
     dps_robot: 62.0
-    dps_structure: 32.0
+    dps_structure: 36.0
     attack_range_m: 7.5
     vision_range_m: 9.5
     assembly_time_s: 0.0
     allowed_configs: ["standard", "tunnel", "leg", "hybrid"]
     default_config: "tunnel"
   sentry:
-    label: "哨兵"
-    max_hp: 400.0
+    label: "自动哨兵"
+    max_hp: 400.0                   # Official Table 3-6: 400 HP, 260 heat, 30/s cooling, 100W
     speed_mps: 2.40
-    ammo_max: 500.0                 # Own physical hopper (free, no gold needed)
+    ammo_max: 500.0                 # Own physical hopper (free, user confirmed; 300 init + periodic free supply)
     ammo_budget_range: [350.0, 650.0]
     finite_match_ammo: true
-    ammo_per_s: 4.5                 # Official 17mm Sentry heat-limited sustained fire rate (500 rds ~= 111s active firing)
-    dps_robot: 58.0
-    dps_structure: 28.0
+    ammo_per_s: 3.2                 # Official 30 heat/s base cooling (~3 rds/s sustained in neutral, up to 3x in attack!)
+    dps_robot: 54.0                 # Base 17mm sustained DPS (scales strongly with cooling/attack/enh_attack)
+    dps_structure: 34.0
     attack_range_m: 7.5
     vision_range_m: 9.5
     assembly_time_s: 0.0
     allowed_configs: ["tunnel"]
     default_config: "tunnel"
 
-# Official RMUC 2026/2027 Sentry Stances:
-# Free switch (user confirmed), 5s switch CD, 180s cumulative strong-effect budget per stance!
+# Official RMUC 2027 V1.0.0 Sentry Stances & Enhanced Stances (Sec 5.7.2, Table 5-28)
 sentry_stance_rules:
-  switch_cooldown_s: 5.0
-  decay_threshold_s: 180.0          # 3 minutes cumulative limit per stance
-  switch_gold_cost: 0.0
+  switch_cooldown_s: 5.0            # 5s stance switch cooldown
+  decay_threshold_s: 180.0          # 3 min cumulative normal-stance decay threshold
+  enhanced_budget_s: 15.0           # Official Table 5-28: 15s max cumulative per enhanced stance (independent!)
+  switch_gold_cost: 0.0             # Free switch (user confirmed)
 
 sentry_stances:
   mobile:
-    speed_mult: 1.00                # Full chassis power
-    dps_mult: 1.00                  # Normal cooling
-    dps_mult_decayed: 1.00
-    defense_bonus: 0.00             # No extra defense
-    defense_bonus_decayed: 0.00
-    vuln_mult: 1.00                 # No vulnerability
-  attack:
-    speed_mult: 0.65                # Official: 1/2 chassis power
-    dps_mult: 1.45                  # Official: 3x cooling -> strong sustained DPS
-    dps_mult_decayed: 1.22          # Official (>3min): 2x cooling
+    # Official Table 5-28 Mobile: 1.5x power (decayed 1.2x), +25% vuln, 1/3 cooling!
+    speed_mult: 1.22
+    speed_mult_decayed: 1.10
+    dps_mult: 0.42
+    dps_mult_decayed: 0.42
     defense_bonus: 0.00
     defense_bonus_decayed: 0.00
-    vuln_mult: 1.25                 # Official: +25% vulnerability!
+    vuln_bonus: 0.25
+    cooling_is_penalty: true
+    enhanced: false
+    base_stance: "mobile"
+  attack:
+    # Official Table 5-28 Attack: 3x cooling (decayed 2x), 1/2 power, +25% vuln
+    speed_mult: 0.70
+    speed_mult_decayed: 0.70
+    dps_mult: 1.65
+    dps_mult_decayed: 1.32
+    defense_bonus: 0.00
+    defense_bonus_decayed: 0.00
+    vuln_bonus: 0.25
+    cooling_is_penalty: false
+    enhanced: false
+    base_stance: "attack"
   defense:
-    speed_mult: 0.65                # Official: 1/2 chassis power
-    dps_mult: 0.45                  # Official: 1/3 cooling -> heavily reduced DPS
-    dps_mult_decayed: 0.45
-    defense_bonus: 0.50             # Official: 50% defense bonus
-    defense_bonus_decayed: 0.25     # Official (>3min): decays to 25% defense
-    vuln_mult: 1.00
+    # Official Table 5-28 Defense: 50% def (decayed 25%), 1/2 power, 1/3 cooling (post-multiplied!)
+    speed_mult: 0.70
+    speed_mult_decayed: 0.70
+    dps_mult: 0.42
+    dps_mult_decayed: 0.42
+    defense_bonus: 0.50
+    defense_bonus_decayed: 0.25
+    vuln_bonus: 0.00
+    cooling_is_penalty: true
+    enhanced: false
+    base_stance: "defense"
+  enh_mobile:
+    # Official Table 5-28 Enhanced Mobile (15s cap): 200W power, +25% vuln, 1/3 cooling
+    speed_mult: 1.40
+    speed_mult_decayed: 1.40
+    dps_mult: 0.42
+    dps_mult_decayed: 0.42
+    defense_bonus: 0.00
+    defense_bonus_decayed: 0.00
+    vuln_bonus: 0.25
+    cooling_is_penalty: true
+    enhanced: true
+    base_stance: "mobile"
+  enh_attack:
+    # Official Table 5-28 Enhanced Attack (15s cap): 0 heat infinite burst, 1/2 power, +25% vuln
+    speed_mult: 0.70
+    speed_mult_decayed: 0.70
+    dps_mult: 2.35
+    dps_mult_decayed: 2.35
+    defense_bonus: 0.00
+    defense_bonus_decayed: 0.00
+    vuln_bonus: 0.25
+    cooling_is_penalty: false
+    enhanced: true
+    base_stance: "attack"
+  enh_defense:
+    # Official Table 5-28 Enhanced Defense (15s cap): 99% defense, 1/2 power, 1/3 cooling
+    speed_mult: 0.70
+    speed_mult_decayed: 0.70
+    dps_mult: 0.42
+    dps_mult_decayed: 0.42
+    defense_bonus: 0.99
+    defense_bonus_decayed: 0.99
+    vuln_bonus: 0.00
+    cooling_is_penalty: true
+    enhanced: true
+    base_stance: "defense"
 
 radar_profiles:
   offline:
@@ -283,7 +357,7 @@ radar_profiles:
     pos_noise_std_m: 1.8
     double_vuln_triggers: 0
     double_vuln_duration_s: 0.0
-    double_vuln_mult: 1.0
+    double_vuln_bonus: 0.00
   weak:
     label: "弱雷达"
     weight: 0.25
@@ -292,7 +366,7 @@ radar_profiles:
     pos_noise_std_m: 1.4
     double_vuln_triggers: 1
     double_vuln_duration_s: 15.0
-    double_vuln_mult: 1.50
+    double_vuln_bonus: 0.15         # Official Sec 5.6.4.1 radar mark vulnerability (+15%)
   medium:
     label: "中等雷达"
     weight: 0.35
@@ -301,7 +375,7 @@ radar_profiles:
     pos_noise_std_m: 0.75
     double_vuln_triggers: 2
     double_vuln_duration_s: 20.0
-    double_vuln_mult: 1.75
+    double_vuln_bonus: 0.15
   strong:
     label: "强雷达"
     weight: 0.25
@@ -310,7 +384,7 @@ radar_profiles:
     pos_noise_std_m: 0.30
     double_vuln_triggers: 2
     double_vuln_duration_s: 30.0
-    double_vuln_mult: 2.00
+    double_vuln_bonus: 0.15
 
 fog_of_war:
   enabled: true

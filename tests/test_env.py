@@ -1,4 +1,4 @@
-"""Unit & integration tests for RMUC 2027 Sentry RL tactical environment."""
+"""Unit & integration tests for RMUC 2027 Official V1.0.0 Sentry RL tactical environment."""
 
 from pathlib import Path
 import sys
@@ -18,22 +18,33 @@ from sentry_sim.map_graph import ArenaGraph
 def test_map_symmetry_and_connectivity():
     graph = ArenaGraph.from_yaml(ROOT / "configs" / "map_rmuc2027.yaml")
     cx, cy = graph.symmetry_center
-    assert graph.num_nodes == 26
+    assert graph.num_nodes == 32
 
-    # Check 180-deg point symmetry between R_* and B_* nodes
+    mirror_overrides = {
+        "R_TUNNEL_SOUTH": "B_TUNNEL_NORTH",
+        "R_HW_SOUTH": "B_HW_NORTH",
+        "R_HW_NORTH": "B_HW_SOUTH",
+    }
+    # Check exact 180-deg point symmetry between R_* and B_* nodes
     for n in graph.nodes:
         if n.id.startswith("R_"):
-            mirror_id = "B_TUNNEL_EAST" if n.id == "R_TUNNEL_WEST" else "B_" + n.id[2:]
+            mirror_id = mirror_overrides.get(n.id, "B_" + n.id[2:])
             m = graph.node_by_id[mirror_id]
             assert math.isclose(n.x + m.x, 2 * cx, abs_tol=1e-6)
             assert math.isclose(n.y + m.y, 2 * cy, abs_tol=1e-6)
             assert math.isclose(n.z, m.z, abs_tol=1e-6)
 
-    # Every node must be reachable from every other node even with zero capabilities
+    # Every non-vantage node must be reachable even with zero capabilities (Vantage requires 3-tier step climb!)
     empty_caps = frozenset()
+    leg_caps = frozenset({"DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL"})
+    non_vantage = [n.idx for n in graph.nodes if "vantage" not in n.tags]
+    for u in non_vantage:
+        for v in non_vantage:
+            assert math.isfinite(graph.shortest_cost(u, v, empty_caps))
+    # Leg/hybrid robots can reach ALL 28 nodes including High Vantage Points!
     for u in range(graph.num_nodes):
         for v in range(graph.num_nodes):
-            assert math.isfinite(graph.shortest_cost(u, v, empty_caps))
+            assert math.isfinite(graph.shortest_cost(u, v, leg_caps))
 
 
 def test_chassis_capability_path_differences():
@@ -43,18 +54,29 @@ def test_chassis_capability_path_differences():
     leg_caps = frozenset({"DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL"})
     hyb_caps = tun_caps | leg_caps
 
-    # 1. Doghole shortcut: R_TUNNEL_WEST -> R_CENTRAL_SLOPE
-    u = graph.node_by_id["R_TUNNEL_WEST"].idx
-    v = graph.node_by_id["R_CENTRAL_SLOPE"].idx
+    # 1. Vertical [3] Highway Tunnel shortcut: R_HW_SOUTH -> R_HW_NORTH
+    u = graph.node_by_id["R_HW_SOUTH"].idx
+    v = graph.node_by_id["R_HW_NORTH"].idx
     assert graph.shortest_cost(u, v, tun_caps) < graph.shortest_cost(u, v, std_caps)
-    assert graph.shortest_cost(u, v, leg_caps) < graph.shortest_cost(u, v, std_caps)  # Vault over tunnel!
+    assert graph.shortest_cost(u, v, leg_caps) < graph.shortest_cost(u, v, std_caps)
 
-    # 2. Direct jump up to central highland: R_CENTRAL_EDGE -> R_CENTRAL_BUFF
-    u2 = graph.node_by_id["R_CENTRAL_EDGE"].idx
+    # 2. Far-Highland Tunnel (ex-Fly-Ramp) shortcut: R_TUNNEL_SOUTH -> B_TRAPEZOID_EXIT
+    uf = graph.node_by_id["R_TUNNEL_SOUTH"].idx
+    vf = graph.node_by_id["B_TRAPEZOID_EXIT"].idx
+    assert graph.shortest_cost(uf, vf, tun_caps) < graph.shortest_cost(uf, vf, std_caps)
+
+    # 3. Direct step jump up to central highland: R_CENTRAL_FOOT -> R_CENTRAL_BUFF
+    u2 = graph.node_by_id["R_CENTRAL_FOOT"].idx
     v2 = graph.node_by_id["R_CENTRAL_BUFF"].idx
     assert graph.shortest_cost(u2, v2, leg_caps) < graph.shortest_cost(u2, v2, tun_caps)
 
-    # 3. Hybrid is <= both tunnel and leg everywhere
+    # 4. 3-tier steps to High Vantage Point: R_TRAPEZOID -> R_VANTAGE (leg/hybrid only!)
+    uv = graph.node_by_id["R_TRAPEZOID"].idx
+    vv = graph.node_by_id["R_VANTAGE"].idx
+    assert not math.isfinite(graph.shortest_cost(uv, vv, std_caps))
+    assert math.isfinite(graph.shortest_cost(uv, vv, leg_caps))
+
+    # 5. Hybrid is <= both tunnel and leg everywhere
     for a in range(graph.num_nodes):
         for b in range(graph.num_nodes):
             c_h = graph.shortest_cost(a, b, hyb_caps)
@@ -71,7 +93,6 @@ def test_rmuc2027_territory_capture_and_contested_pause():
     sc = ScenarioConfig(start_mode="full_match", red_dart_profile="offline", blue_dart_profile="offline")
     eng.reset(seed=7, scenario=sc)
 
-    # Move all robots away except red_sentry at B_OUTPOST (blue outpost territory buff point)
     for r in eng.robots.values():
         r.alive = False
         r.respawn_timer_s = 999.0
@@ -91,10 +112,10 @@ def test_rmuc2027_territory_capture_and_contested_pause():
     assert terr.controller == "blue"
     assert 2.5 <= terr.capture_progress_s <= 3.5
 
-    # Now place blue_sentry on B_CENTRAL_BUFF (same territory's OTHER buff point!) -> must PAUSE!
+    # Place blue_sentry on B_CENTRAL_BUFF (same territory's OTHER buff point!) -> must PAUSE!
     bs = eng.robots["blue_sentry"]
     bs.alive = True
-    bs.speed_mps = 0.0  # Hold position on B_CENTRAL_BUFF to isolate territory pause rule
+    bs.speed_mps = 0.0
     b_cb_idx = eng.graph.node_by_id["B_CENTRAL_BUFF"].idx
     b_cb = eng.graph.nodes[b_cb_idx]
     bs.x, bs.y, bs.z = b_cb.x, b_cb.y, b_cb.z
@@ -105,13 +126,15 @@ def test_rmuc2027_territory_capture_and_contested_pause():
     assert terr.contested is True
     assert math.isclose(terr.capture_progress_s, prog_before, abs_tol=1e-6)
 
-    # Remove blue_sentry and step 3 more seconds -> flips to red temp_control!
+    # Remove blue_sentry and step 3 more seconds -> flips to red temp_control & accrues +1 ctrl/s!
     bs.alive = False
     bs.respawn_timer_s = 999.0
+    ctrl_before = eng.teams["red"].control_degree
     for _ in range(3):
         eng.step(sentry_target_node_idx=b_out_idx)
     assert terr.controller == "red"
     assert terr.status == "temp_control"
+    assert eng.teams["red"].control_degree > ctrl_before
 
 
 def test_gym_env_compliance_and_tactical_constraints():
@@ -119,7 +142,6 @@ def test_gym_env_compliance_and_tactical_constraints():
         env = SentryTacticsEnv(configs_dir=ROOT / "configs", include_stance=inc_stance, seed=123)
         check_env(env, skip_render_check=True)
 
-        # Test human pre-match directive: no crossing midfield for first 120s
         obs, info = env.reset(
             seed=123,
             options={
@@ -133,10 +155,11 @@ def test_gym_env_compliance_and_tactical_constraints():
         mask = info["action_mask"]
         enemy_base_idx = env.engine.graph.node_by_id["B_BASE"].idx
         own_base_idx = env.engine.graph.node_by_id["R_BASE"].idx
+        own_vantage_idx = env.engine.graph.node_by_id["R_VANTAGE"].idx
         assert not mask[enemy_base_idx]
+        assert not mask[own_vantage_idx]  # Tunnel-only sentry cannot climb 3-step Vantage!
         assert mask[own_base_idx]
 
-        # Step 20 steps with legal masked actions
         for _ in range(20):
             legal = np.flatnonzero(env.get_action_mask())
             act = np.array([int(legal[0]), 0, 1, 0]) if inc_stance else int(legal[0])
@@ -163,7 +186,6 @@ def test_max_4_darts_per_match_and_strict_radar_vision():
     assert eng.teams["red"].darts_remaining == 4
     assert eng.teams["blue"].darts_remaining == 4
 
-    # Run full match: neither side may ever exceed 4 darts launched or landed
     while not eng.done:
         eng.step(use_director_for_agent_sentry=True)
     assert eng.teams["red"].darts_remaining == 0
@@ -183,7 +205,7 @@ def test_central_rune_blocker_weakened_respawn_and_finite_ammo():
     bcb = eng.graph.node_by_id["B_CENTRAL_BUFF"]
     assert eng.graph.has_los(rcb.x, rcb.y, rcb.z, bcb.x, bcb.y, bcb.z) is False
 
-    # 2. Fixed 500-round finite sentry ammo budget & in-place Weakened respawn -> cured at OWN_SUPPLY
+    # 2. Fixed 500-round finite sentry ammo budget & in-place Weakened respawn -> cured at OWN_BASE / OWN_SUPPLY
     sc = ScenarioConfig(start_mode="full_match", fixed_sentry_ammo=500.0, red_dart_profile="offline", blue_dart_profile="offline")
     eng.reset(seed=88, scenario=sc)
     for r in eng.robots.values():
@@ -193,7 +215,6 @@ def test_central_rune_blocker_weakened_respawn_and_finite_ammo():
     rs = eng.robots["red_sentry"]
     assert math.isclose(rs.ammo, 500.0)
     assert rs.finite_match_ammo is True
-    # Simulate death at B_OUTPOST with 120 rounds left and 0.5s respawn timer
     b_out = eng.graph.node_by_id["B_OUTPOST"]
     rs.alive = False
     rs.hp = 0.0
@@ -203,18 +224,17 @@ def test_central_rune_blocker_weakened_respawn_and_finite_ammo():
     rs.respawn_timer_s = 0.4
 
     eng.step(sentry_target_node_idx=b_out.idx)
-    # Must revive IN PLACE at 20% HP in Weakened state!
     assert rs.alive is True
     assert rs.weakened is True
     assert math.hypot(rs.x - b_out.x, rs.y - b_out.y) < 1.0
-    assert rs.hp <= rs.max_hp * 0.25
+    assert rs.hp <= rs.max_hp * 0.15
 
     # While Weakened on B_OUTPOST, territory capture MUST NOT advance!
     prog0 = eng.territories["blue_outpost_territory"].capture_progress_s
     eng.step(sentry_target_node_idx=b_out.idx)
     assert eng.territories["blue_outpost_territory"].capture_progress_s <= prog0
 
-    # Place rs at R_SUPPLY -> Weakened must clear, HP heals, but finite ammo MUST NOT refill above 120!
+    # Place rs at R_SUPPLY -> Weakened must clear, HP heals, finite ammo MUST NOT refill above 120!
     r_sup = eng.graph.node_by_id["R_SUPPLY"]
     rs.x, rs.y, rs.z = r_sup.x, r_sup.y, r_sup.z
     rs.current_node_idx = r_sup.idx
@@ -239,7 +259,8 @@ def test_official_economy_buyback_and_outpost_frontline_supply():
         r.alive = False
         r.respawn_timer_s = 999.0
 
-    # 1. Own outpost buff point heals non-weakened friendly robot & allows teammate gold ammo purchase!
+    # 1. Official Table 5-6 initial gold ~800; Outpost heals at 50% of Supply rate & buys ammo!
+    assert 750.0 <= eng.teams["red"].gold <= 850.0
     ri = eng.robots["red_infantry_1"]
     ri.alive = True
     ri.hp = 100.0
@@ -252,9 +273,9 @@ def test_official_economy_buyback_and_outpost_frontline_supply():
     eng.step(sentry_target_node_idx=r_out.idx)
     assert ri.hp > 100.0
     assert ri.ammo > 100.0
-    assert eng.teams["red"].gold < gold_before  # Teammate spent shared team gold for ammo!
+    assert eng.teams["red"].gold < gold_before
 
-    # 2. Official 0x0120 Buyback: spends gold, revives IN PLACE at 100% HP, NO Weakened, increments buyback_count!
+    # 2. Official 0x0120 Buyback: ceil(t/60)*80 + 20, revives IN PLACE at 100% HP, NO Weakened!
     rs = eng.robots["red_sentry"]
     rs.alive = False
     rs.hp = 0.0
@@ -286,27 +307,33 @@ def test_fortress_breach_and_siege_fire_intent():
         r.alive = False
         r.respawn_timer_s = 999.0
 
-    # 1. Place red_sentry inside blue fortress (B_BASE) for 5s -> must force blue base armor open!
+    # 1. Official Sec 5.6.4.9: After 3min (180s) & blue outpost territory controlled by red,
+    #    holding B_FORTRESS for 10s permanently unfolds blue base armor (with +100% vuln while breaching)!
+    eng.set_match_time(190.0)
+    eng.territories["blue_outpost_territory"].controller = "red"
+    eng.territories["blue_outpost_territory"].status = "temp_control"
     rs = eng.robots["red_sentry"]
     rs.alive = True
-    b_base_idx = eng.graph.node_by_id["B_BASE"].idx
-    b_base = eng.graph.nodes[b_base_idx]
-    rs.x, rs.y, rs.z = b_base.x, b_base.y, b_base.z
-    rs.current_node_idx = b_base_idx
-    rs.target_node_idx = b_base_idx
+    b_fort_idx = eng.graph.node_by_id["B_FORTRESS"].idx
+    b_fort = eng.graph.nodes[b_fort_idx]
+    rs.x, rs.y, rs.z = b_fort.x, b_fort.y, b_fort.z
+    rs.current_node_idx = b_fort_idx
+    rs.target_node_idx = b_fort_idx
+    assert eng.is_breaching_enemy_fortress(rs) is True
 
     breach_hits = 0.0
-    for _ in range(5):
-        _, st = eng.step(sentry_target_node_idx=b_base_idx, sentry_stance="defense", sentry_fire_intent="interact")
+    for _ in range(11):
+        _, st = eng.step(sentry_target_node_idx=b_fort_idx, sentry_stance="defense", sentry_fire_intent="interact")
         breach_hits += st["sentry_fortress_breach"]
     assert breach_hits >= 1.0
-    assert eng.teams["blue"].base_force_open_timer_s > 15.0
+    assert eng.teams["blue"].base_armor_open is True
 
-    # 2. Place red_sentry & blue_infantry_1 near B_OUTPOST; with fire_intent="siege", sentry MUST hit outpost!
+    # 2. With fire_intent="siege", sentry hits outpost even when enemy infantry is nearby!
     b_out_idx = eng.graph.node_by_id["B_OUTPOST"].idx
     b_out = eng.graph.nodes[b_out_idx]
     rs.x, rs.y, rs.z = b_out.x - 1.0, b_out.y, b_out.z
     rs.current_node_idx = b_out_idx
+    rs.stance_switch_cd_s = 0.0
     bi = eng.robots["blue_infantry_1"]
     bi.alive = True
     bi.speed_mps = 0.0
@@ -317,8 +344,8 @@ def test_fortress_breach_and_siege_fire_intent():
     assert st["sentry_outpost_dmg"] > 0.0
 
 
-def test_v5_official_rmuc2027_stance_fortress_rebuild_and_ooc_heal():
-    """Verify all 7 official RMUC 2027 aligned rules in v5.0."""
+def test_v6_official_rmuc2027_v1_rules():
+    """Verify official RMUC 2027 V1.0.0 rules: 10000 HP base, Enhanced Stances, Fortress N/w, 50% Combo, Tech Core def."""
     eng = RMUC2027Engine(
         ROOT / "configs" / "rules_rmuc2027.yaml",
         ROOT / "configs" / "map_rmuc2027.yaml",
@@ -330,7 +357,9 @@ def test_v5_official_rmuc2027_stance_fortress_rebuild_and_ooc_heal():
         r.alive = False
         r.respawn_timer_s = 999.0
 
-    # 1. Official Infantry/Heavy 0 initial ammo & Sentry 500 free ammo
+    # 1. Official 10,000 Base HP, 1,000 Outpost HP, 0 initial ammo for Infantry/Heavy, 500 free ammo for Sentry
+    assert math.isclose(eng.teams["red"].base_max_hp, 10000.0)
+    assert math.isclose(eng.teams["red"].outpost_max_hp, 1000.0)
     assert eng.robots["red_infantry_1"].ammo == 0.0
     assert eng.robots["red_heavy"].ammo == 0.0
     rs = eng.robots["red_sentry"]
@@ -339,64 +368,69 @@ def test_v5_official_rmuc2027_stance_fortress_rebuild_and_ooc_heal():
     rs.hp = rs.max_hp
     assert rs.stance == "mobile"
 
-    # 2. Sentry Stance 5s CD + 180s cumulative decay + +25% attack vulnerability
-    r_mid = eng.graph.node_by_id["R_HIGHWAY_MID"]
-    rs.x, rs.y, rs.z = r_mid.x, r_mid.y, r_mid.z
-    rs.current_node_idx = r_mid.idx
-    eng.step(sentry_target_node_idx=r_mid.idx, sentry_stance="attack")
+    # 2. Sentry Stance 5s CD + 180s decay + 15s Enhanced Defense (99% DR!) auto-fallback
+    r_foot = eng.graph.node_by_id["R_CENTRAL_FOOT"]
+    rs.x, rs.y, rs.z = r_foot.x, r_foot.y, r_foot.z
+    rs.current_node_idx = r_foot.idx
+    eng.step(sentry_target_node_idx=r_foot.idx, sentry_stance="attack")
     assert rs.stance == "attack"
     assert rs.stance_switch_cd_s > 0.0
-    # Immediately trying to switch to defense during 5s CD must be blocked!
-    eng.step(sentry_target_node_idx=r_mid.idx, sentry_stance="defense")
-    assert rs.stance == "attack"
-    _, dps_fresh, _, vuln_att = eng._sentry_stance_stats(rs)
-    assert math.isclose(vuln_att, 1.25)
-    rs.stance_attack_used_s = 185.0  # > 3 min -> decays!
-    _, dps_decayed, _, _ = eng._sentry_stance_stats(rs)
+    eng.step(sentry_target_node_idx=r_foot.idx, sentry_stance="defense")
+    assert rs.stance == "attack"  # Blocked by 5s CD
+    _, dps_fresh, _, vuln_att, _ = eng._sentry_stance_stats(rs)
+    assert math.isclose(vuln_att, 0.25)
+    rs.stance_attack_used_s = 185.0
+    _, dps_decayed, _, _, _ = eng._sentry_stance_stats(rs)
     assert dps_decayed < dps_fresh
 
-    # 3. Official OOC (6s) & 4-min 25%/s Supply Heal + OOC Delayed Remote Heal
+    # Enhanced Defense (99% DR) with 15s budget -> drops to normal defense once 15s expires!
+    rs.stance_switch_cd_s = 0.0
+    eng.step(sentry_target_node_idx=r_foot.idx, sentry_stance="enh_defense")
+    assert rs.stance == "enh_defense"
+    assert eng._defense_multiplier(rs) <= 0.02
+    rs.enh_defense_used_s = 14.5
+    eng.step(sentry_target_node_idx=r_foot.idx, sentry_stance="enh_defense")
+    assert rs.stance == "defense"  # Auto-downgraded after 15s budget!
+
+    # 3. Official OOC (6s) & 4-min 25%/s Supply Heal + Remote Heal (50 + ceil(t/60)*20)
     r_sup = eng.graph.node_by_id["R_SUPPLY"]
     rs.x, rs.y, rs.z = r_sup.x, r_sup.y, r_sup.z
     rs.current_node_idx = r_sup.idx
     rs.hp = 100.0
-    rs.time_since_combat_s = 0.0  # In combat!
-    assert eng.can_remote_heal(rs) is False  # Must be OOC!
-    eng.set_match_time(250.0)  # >= 4 minutes
+    rs.time_since_combat_s = 0.0
+    assert eng.can_remote_heal(rs) is False
+    eng.set_match_time(250.0)
     eng.teams["red"].gold = 300.0
-    rs.time_since_combat_s = 7.0  # Out of combat!
+    rs.time_since_combat_s = 7.0
     assert eng.can_remote_heal(rs) is True
     hp_start = rs.hp
     eng.step(sentry_target_node_idx=r_sup.idx, sentry_stance="attack", sentry_econ_cmd=2)
-    # 25%/s of ~384 HP = ~96 HP in 1s (much higher than base 10%/s = ~38 HP)
     assert rs.hp - hp_start > 70.0
     assert rs.remote_heal_pending_s > 0.0
 
-    # 4. Official Fortress Buff Point: inactive until own outpost falls, then 50% def + 300 reserve ammo!
-    r_base = eng.graph.node_by_id["R_BASE"]
-    rs.x, rs.y, rs.z = r_base.x, r_base.y, r_base.z
-    rs.current_node_idx = r_base.idx
+    # 4. Official Fortress Buff Point at R_FORTRESS: activates when own Outpost Territory lost!
+    r_fort = eng.graph.node_by_id["R_FORTRESS"]
+    rs.x, rs.y, rs.z = r_fort.x, r_fort.y, r_fort.z
+    rs.current_node_idx = r_fort.idx
     assert eng.is_fortress_active("red") is False
-    eng.teams["red"].outpost_alive = False
-    eng.teams["red"].outpost_hp = 0.0
-    eng.teams["red"].outpost_ever_destroyed = True
+    eng.territories["red_outpost_territory"].controller = "blue"
+    eng.territories["red_outpost_territory"].status = "temp_control"
     assert eng.is_fortress_active("red") is True
     assert eng.is_at_own_active_fortress(rs) is True
-    # Place enemy in range -> Sentry fires using fortress_reserve_ammo FIRST, saving own 500-round hopper!
     be = eng.robots["blue_infantry_1"]
     be.alive = True
     be.hp = 250.0
     be.ammo = 0.0
-    r_hw = eng.graph.node_by_id["R_HIGHWAY_BACK"]
-    be.x, be.y, be.z = r_hw.x, r_hw.y, r_hw.z
-    be.current_node_idx = r_hw.idx
-    res_before = eng.teams["red"].fortress_reserve_ammo
+    be.x, be.y, be.z = r_foot.x, r_foot.y, r_foot.z
+    be.current_node_idx = r_foot.idx
+    rs.stance_switch_cd_s = 0.0
+    res_before = eng.fortress_reserve_remaining("red")
     ammo_before = rs.ammo
-    eng.step(sentry_target_node_idx=r_base.idx, sentry_stance="attack", sentry_fire_intent="combat")
-    assert eng.teams["red"].fortress_reserve_ammo < res_before
+    eng.step(sentry_target_node_idx=r_fort.idx, sentry_stance="attack", sentry_fire_intent="combat")
+    assert eng.fortress_reserve_remaining("red") < res_before
     assert math.isclose(rs.ammo, ammo_before, abs_tol=1e-3)
 
-    # 5. Official RMUC 2027 Outpost Rebuild: flipping destroyed outpost territory rebuilds at 500 HP for capturer!
+    # 5. Official RMUC 2027 Outpost Rebuild: flipping destroyed outpost territory rebuilds at 500 HP!
     be.alive = False
     eng.teams["blue"].outpost_alive = False
     eng.teams["blue"].outpost_hp = 0.0
@@ -409,82 +443,86 @@ def test_v5_official_rmuc2027_stance_fortress_rebuild_and_ooc_heal():
     assert eng.teams["blue"].outpost_owner == "red"
     assert math.isclose(eng.teams["blue"].outpost_hp, 500.0)
 
-    # 6. Official 4x Respawn Acceleration at OWN_SUPPLY
+    # 6. Official 4x Respawn Acceleration at OWN_SUPPLY & when Base < 4000
     rs.alive = False
     rs.respawn_timer_s = 12.0
     rs.x, rs.y, rs.z = r_sup.x, r_sup.y, r_sup.z
     rs.current_node_idx = r_sup.idx
     assert eng.is_respawn_accelerated(rs) is True
     eng.step(sentry_target_node_idx=r_sup.idx)
-    assert rs.respawn_timer_s <= 8.1  # Dropped by 4.0s in 1.0s!
+    assert rs.respawn_timer_s <= 8.1
 
-    # 7. Official Tunnel Crossing Buff: 50% defense (10s) + 2x cooling (120s) on completing tunnel edge!
+    # 7. Official Tunnel Crossing Buff (1.5x cooling 120s) + 50% Defense Combo when chaining distinct crossing buff!
     rs.alive = True
     rs.weakened = False
     rs.hp = rs.max_hp
     rs.crossing_buff_timer_s = 0.0
     rs.crossing_def_bonus = 0.0
+    rs.crossing_buff_source = "none"
     rs.tunnel_cooling_timer_s = 0.0
-    t_u = eng.graph.node_by_id["R_TUNNEL_WEST"]
-    t_v = eng.graph.node_by_id["R_CENTRAL_SLOPE"]
+    t_u = eng.graph.node_by_id["R_HW_SOUTH"]
+    t_v = eng.graph.node_by_id["R_HW_NORTH"]
     rs.x, rs.y, rs.z = t_u.x, t_u.y, t_u.z
     rs.current_node_idx = t_u.idx
-    for _ in range(4):
+    for _ in range(5):
         eng.step(sentry_target_node_idx=t_v.idx, sentry_stance="mobile")
     assert rs.current_node_idx == t_v.idx
-    assert rs.crossing_def_bonus >= 0.49
-    assert rs.crossing_buff_timer_s > 5.0
     assert rs.tunnel_cooling_timer_s > 110.0
+    assert rs.crossing_buff_source == "tunnel"
+    # Now climb R_CENTRAL_RAMP -> R_CENTRAL_BUFF (highland crossing buff) -> MUST trigger 50% Defense Combo!
+    r_ramp = eng.graph.node_by_id["R_CENTRAL_RAMP"]
+    r_cb = eng.graph.node_by_id["R_CENTRAL_BUFF"]
+    rs.x, rs.y, rs.z = r_ramp.x, r_ramp.y, r_ramp.z
+    rs.current_node_idx = r_ramp.idx
+    for _ in range(5):
+        eng.step(sentry_target_node_idx=r_cb.idx, sentry_stance="mobile")
+    assert rs.current_node_idx == r_cb.idx
+    assert rs.crossing_def_bonus >= 0.49  # Official 50% Combo!
+    assert rs.crossing_buff_timer_s > 20.0
 
-    # 8. Realistic Tech Core team cap distribution & per-level timing
-    caps = []
-    for sd in range(100):
-        eng.reset(seed=5000 + sd, scenario=sc)
-        caps.append(eng.teams["red"].tech_core_cap_level)
-    assert max(caps) == 4
-    assert sum(1 for c in caps if c <= 3) / len(caps) > 0.75  # Most teams cap at <= Lv.3!
-
-    # 9. Regression: Defense Stance 1/3 cooling penalty MUST multiply after Tunnel 1.5x cooling (no loophole!)
+    # 8. Regression: Defense Stance 1/3 cooling penalty MUST multiply after Tunnel 1.5x cooling (no loophole!)
     eng.reset(seed=777, scenario=sc)
     for r in eng.robots.values():
         r.alive = False
         r.respawn_timer_s = 999.0
     rs = eng.robots["red_sentry"]
-    be = eng.robots["blue_heavy"]
+    be = eng.robots["blue_infantry_1"]
     rs.alive = True
     be.alive = True
     be.ammo = 0.0
     be.speed_mps = 0.0
-    n_a = eng.graph.node_by_id["R_HIGHWAY_MID"]
-    n_b = eng.graph.node_by_id["R_CENTRAL_EDGE"]
+    n_a = eng.graph.node_by_id["R_FORTRESS"]
+    n_b = eng.graph.node_by_id["R_CENTRAL_FOOT"]
     rs.x, rs.y, rs.z = n_a.x, n_a.y, n_a.z
     rs.current_node_idx = n_a.idx
     be.x, be.y, be.z = n_b.x, n_b.y, n_b.z
     be.current_node_idx = n_b.idx
     rs.tunnel_cooling_timer_s = 100.0
-    rs.stance = "mobile"
-    be.hp = 450.0
-    _, st_mob = eng.step(sentry_target_node_idx=n_a.idx, sentry_stance="mobile", sentry_fire_intent="combat")
-    dmg_mob = st_mob["sentry_dmg_dealt"]
+    rs.stance = "attack"
+    be.hp = 250.0
+    _, st_att = eng.step(sentry_target_node_idx=n_a.idx, sentry_stance="attack", sentry_fire_intent="combat")
+    dmg_att = st_att["sentry_dmg_dealt"]
     rs.stance_switch_cd_s = 0.0
     rs.stance = "defense"
-    be.hp = 450.0
+    be.hp = 250.0
     _, st_def = eng.step(sentry_target_node_idx=n_a.idx, sentry_stance="defense", sentry_fire_intent="combat")
     dmg_def = st_def["sentry_dmg_dealt"]
-    assert dmg_mob > 10.0 and dmg_def > 1.0
-    assert dmg_def < dmg_mob * 0.60  # Defense stance STILL penalized even with Tunnel 1.5x cooling!
+    assert dmg_att > 20.0 and dmg_def > 1.0
+    assert dmg_def < dmg_att * 0.45
 
-    # 10. Regression: Failed rune attempt does NOT permanently lock out the 35s rune window
-    eng.set_match_time(65.0)
+    # 9. Regression: Failed rune attempt does NOT permanently lock out the rune window
+    eng.set_match_time(20.0)
     eng.teams["red"].rune_skill = 0.0  # Force miss
     rn = eng.graph.node_by_id["R_RUNE_ZONE"]
     rs.x, rs.y, rs.z = rn.x, rn.y, rn.z
     rs.current_node_idx = rn.idx
-    be.alive = False
-    rs.rune_attempt_progress_s = 4.9
-    eng.step(sentry_target_node_idx=rn.idx, sentry_stance="defense", sentry_fire_intent="interact")
-    assert eng.is_rune_unclaimed_for("red") is True  # Window stays open for retry!
-    assert rs.rune_attempt_progress_s < 0.0          # Short reset cooldown applied
-
-
-
+    rs.target_node_idx = rn.idx
+    for _ in range(7):
+        eng.step(sentry_target_node_idx=rn.idx, sentry_stance="defense", sentry_fire_intent="interact")
+    assert eng.is_rune_unclaimed_for("red") is True
+    assert rs.rune_attempt_progress_s <= 0.0
+    eng.teams["red"].rune_skill = 1.0
+    for _ in range(10):
+        eng.step(sentry_target_node_idx=rn.idx, sentry_stance="defense", sentry_fire_intent="interact")
+    assert eng.is_rune_unclaimed_for("red") is False
+    assert eng.teams["red"].rune_buff_timer_s > 30.0

@@ -66,15 +66,15 @@ def _setup_s1_base_rush(env: SentryTacticsEnv) -> Tuple[str, str]:
     eng.teams["red"].outpost_alive = False
     eng.teams["red"].outpost_hp = 0.0
     eng.teams["red"].outpost_ever_destroyed = True
-    eng.teams["red"].base_hp = 3200.0
+    eng.teams["red"].base_hp = 6200.0
     _place(env, "red_sentry", "B_CENTRAL_BUFF", 0.90)
-    _place(env, "red_heavy", "R_HIGHWAY_BACK", 0.60)
+    _place(env, "red_heavy", "R_FORTRESS", 0.60)
     _place(env, "red_infantry_1", "R_SUPPLY", 0.50)
     _place(env, "red_infantry_2", "B_OUTPOST", 0.70)
-    _place(env, "blue_heavy", "R_CENTRAL_EDGE", 0.95)
-    _place(env, "blue_infantry_1", "R_HIGHWAY_MID", 0.95)
-    _place(env, "blue_infantry_2", "R_TUNNEL_WEST", 0.90)
-    _place(env, "blue_sentry", "B_CENTRAL_SLOPE", 0.85)
+    _place(env, "blue_heavy", "R_CENTRAL_FOOT", 0.95)
+    _place(env, "blue_infantry_1", "R_FORTRESS", 0.95)
+    _place(env, "blue_infantry_2", "R_RUNE_ZONE", 0.90)
+    _place(env, "blue_sentry", "B_CENTRAL_RAMP", 0.85)
     # Pre-seed radar velocity showing Blue rushers moving aggressively toward Red Base
     for slot in ("heavy", "infantry_1", "infantry_2"):
         b = eng.enemy_beliefs[f"blue_{slot}"]
@@ -82,7 +82,7 @@ def _setup_s1_base_rush(env: SentryTacticsEnv) -> Tuple[str, str]:
         b.est_x, b.est_y = e.x, e.y
         b.est_vx, b.est_vy = -2.4, 0.0
         b.base_closing_speed = 2.4
-        b.dist_to_own_base = math.hypot(e.x - 2.2, e.y - 7.5)
+        b.dist_to_own_base = math.hypot(e.x - 2.41, e.y - 7.5)
         b.age_s = 0.2
         b.confidence = 0.98
         b.seen_by_radar = True
@@ -95,13 +95,13 @@ def _setup_s2_low_hp(env: SentryTacticsEnv) -> Tuple[str, str]:
     eng = env.engine
     _set_midgame_clock(env, 140.0)
     _place(env, "red_sentry", "R_CENTRAL_BUFF", 0.16)  # 64 HP critical!
-    _place(env, "red_heavy", "R_HIGHWAY_BACK", 0.85)
+    _place(env, "red_heavy", "R_FORTRESS", 0.85)
     _place(env, "red_infantry_1", "R_OUTPOST", 0.70)
     _place(env, "red_infantry_2", "R_SUPPLY", 0.90)
     _place(env, "blue_infantry_1", "B_CENTRAL_BUFF", 1.00)
-    _place(env, "blue_infantry_2", "R_CENTRAL_SLOPE", 0.95)
-    _place(env, "blue_sentry", "B_HIGHWAY_MID", 0.90)
-    _place(env, "blue_heavy", "B_CENTRAL_EDGE", 0.90)
+    _place(env, "blue_infantry_2", "R_CENTRAL_RAMP", 0.95)
+    _place(env, "blue_sentry", "B_CENTRAL_FOOT", 0.90)
+    _place(env, "blue_heavy", "B_FORTRESS", 0.90)
     return "S2: Critical Low-HP Survival (16% HP)", "Sentry at R_CENTRAL_BUFF with 64 HP facing 2 full-HP Blue infantry"
 
 
@@ -114,21 +114,21 @@ def _setup_s3_counter_attack(env: SentryTacticsEnv) -> Tuple[str, str]:
     eng.teams["blue"].control_degree = 225.0
     eng.teams["red"].rune_active_type = "large"
     eng.teams["red"].rune_buff_timer_s = 38.0
-    eng.teams["red"].rune_atk_mult = 1.85
-    eng.teams["red"].rune_def_mult = 1.40
+    eng.teams["red"].rune_atk_mult = 2.00
+    eng.teams["red"].rune_def_bonus = 0.25
+    eng.teams["red"].rune_cooling_mult = 3.00
     eng.teams["red"].radar_double_vuln_timer_s = 25.0
-    eng.teams["red"].radar_double_vuln_mult = 2.0
     eng.territories["red_outpost_territory"].controller = "blue"
     eng.territories["red_outpost_territory"].status = "temp_control"
-    _place(env, "red_sentry", "R_HIGHWAY_MID", 1.00)
-    _place(env, "red_heavy", "R_CENTRAL_EDGE", 0.95)
-    _place(env, "red_infantry_1", "R_CENTRAL_SLOPE", 0.90)
+    _place(env, "red_sentry", "R_CENTRAL_FOOT", 1.00)
+    _place(env, "red_heavy", "R_FORTRESS", 0.95)
+    _place(env, "red_infantry_1", "R_CENTRAL_RAMP", 0.90)
     _place(env, "red_infantry_2", "R_OUTPOST", 0.90)
     _place(env, "blue_infantry_1", "R_CENTRAL_BUFF", 0.55)
     _place(env, "blue_infantry_2", "B_CENTRAL_BUFF", 0.60)
     _place(env, "blue_sentry", "B_OUTPOST", 0.75)
-    _place(env, "blue_heavy", "B_HIGHWAY_BACK", 0.80)
-    return "S3: Trailing + Large Rune & 2x Vuln", "Red behind (-75 Ctrl), but Large Rune + Radar 2x Vuln active!"
+    _place(env, "blue_heavy", "B_FORTRESS", 0.80)
+    return "S3: Trailing + Large Rune & Radar Mark", "Red behind (-75 Ctrl), but Large Rune + Radar Mark active!"
 
 
 def _setup_s4_outpost_siege(env: SentryTacticsEnv) -> Tuple[str, str]:
@@ -137,16 +137,16 @@ def _setup_s4_outpost_siege(env: SentryTacticsEnv) -> Tuple[str, str]:
     eng = env.engine
     _set_midgame_clock(env, 180.0)
     eng.teams["blue"].outpost_alive = True
-    eng.teams["blue"].outpost_hp = 260.0  # Almost dead!
-    _place(env, "red_sentry", "R_CENTRAL_SLOPE", 0.95)
-    _place(env, "red_heavy", "R_HIGHWAY_MID", 0.90)
+    eng.teams["blue"].outpost_hp = 220.0  # Almost dead!
+    _place(env, "red_sentry", "B_CENTRAL_RAMP", 0.95)
+    _place(env, "red_heavy", "R_CENTRAL_FOOT", 0.90)
     _place(env, "red_infantry_1", "R_CENTRAL_BUFF", 0.80)
     _place(env, "red_infantry_2", "R_OUTPOST", 0.85)
-    _place(env, "blue_infantry_1", "B_RING_HIGHLAND", 0.95)
+    _place(env, "blue_infantry_1", "B_TRAPEZOID", 0.95)
     _place(env, "blue_infantry_2", "B_CENTRAL_BUFF", 0.80)
-    _place(env, "blue_sentry", "B_HIGHWAY_MID", 0.85)
+    _place(env, "blue_sentry", "B_CENTRAL_FOOT", 0.85)
     _place(env, "blue_heavy", "B_ASSEMBLY", 0.90)
-    return "S4: Low-HP Enemy Outpost (260 HP)", "Sentry near B_OUTPOST (260 HP left) with Blue infantry contesting"
+    return "S4: Low-HP Enemy Outpost (220 HP)", "Sentry near B_OUTPOST (220 HP left) with Blue infantry contesting"
 
 
 def _setup_s5_tech_core_disrupt(env: SentryTacticsEnv) -> Tuple[str, str]:
@@ -154,35 +154,35 @@ def _setup_s5_tech_core_disrupt(env: SentryTacticsEnv) -> Tuple[str, str]:
     env.reset(seed=105, options={"scenario": sc})
     eng = env.engine
     _set_midgame_clock(env, 110.0)
-    _place(env, "red_sentry", "R_TUNNEL_WEST", 1.00)
-    _place(env, "red_heavy", "R_HIGHWAY_MID", 0.95)
+    _place(env, "red_sentry", "R_TUNNEL_SOUTH", 1.00)
+    _place(env, "red_heavy", "R_CENTRAL_FOOT", 0.95)
     _place(env, "red_infantry_1", "R_CENTRAL_BUFF", 0.85)
     _place(env, "red_infantry_2", "R_OUTPOST", 0.90)
     _place(env, "blue_heavy", "B_ASSEMBLY", 0.90)
     eng.robots["blue_heavy"].tech_core_progress_s = 10.0  # Mid-exchange!
     _place(env, "blue_infantry_1", "B_CENTRAL_BUFF", 0.85)
-    _place(env, "blue_infantry_2", "B_HIGHWAY_MID", 0.85)
+    _place(env, "blue_infantry_2", "B_CENTRAL_FOOT", 0.85)
     _place(env, "blue_sentry", "B_OUTPOST", 0.90)
-    return "S5: Doghole Flank / Midgame Macro", "Sentry at R_TUNNEL_WEST doghole; Blue Heavy exchanging Tech Core"
+    return "S5: Far/Near Tunnel Flank & Midgame", "Sentry at R_TUNNEL_SOUTH; Blue Heavy assembling Tech Core at Center Island"
 
 
 def _setup_s6_endgame_clutch(env: SentryTacticsEnv) -> Tuple[str, str]:
     sc = ScenarioConfig(red_radar_profile="strong", blue_radar_profile="strong", red_dart_profile="offline", blue_dart_profile="offline", start_mode="full_match")
     env.reset(seed=106, options={"scenario": sc})
     eng = env.engine
-    _set_midgame_clock(env, 385.0, red_gold=260.0, blue_gold=260.0)  # Only 35s left!
-    eng.teams["red"].control_degree = 290.0
-    eng.teams["blue"].control_degree = 304.0  # Trailing by 14!
+    _set_midgame_clock(env, 385.0, red_gold=460.0, blue_gold=460.0)  # Only 35s left!
+    eng.teams["red"].control_degree = 90.0
+    eng.teams["blue"].control_degree = 104.0  # Trailing by 14!
     eng.territories["red_outpost_territory"].controller = "blue"
     eng.territories["red_outpost_territory"].status = "temp_control"
     eng.territories["blue_outpost_territory"].controller = "blue"
     eng.territories["blue_outpost_territory"].status = "full_control"
-    _place(env, "red_sentry", "R_HIGHWAY_MID", 0.85)
-    _place(env, "red_heavy", "R_HIGHWAY_BACK", 0.70)
+    _place(env, "red_sentry", "R_CENTRAL_FOOT", 0.85)
+    _place(env, "red_heavy", "R_FORTRESS", 0.70)
     _place(env, "red_infantry_1", "R_OUTPOST", 0.45)
     _place(env, "red_infantry_2", "R_SUPPLY", 0.80)
     _place(env, "blue_infantry_1", "B_CENTRAL_BUFF", 0.65)
-    _place(env, "blue_infantry_2", "B_HIGHWAY_MID", 0.75)
+    _place(env, "blue_infantry_2", "B_CENTRAL_FOOT", 0.75)
     _place(env, "blue_sentry", "B_OUTPOST", 0.80)
     _place(env, "blue_heavy", "B_BASE", 0.90)
     return "S6: Final 35s Clutch (-14 Ctrl)", "35s left, Red trails by 14 Ctrl & lost both territories -> must flip!"
@@ -193,17 +193,17 @@ def _setup_s7_weakened_retreat(env: SentryTacticsEnv) -> Tuple[str, str]:
     env.reset(seed=107, options={"scenario": sc})
     eng = env.engine
     _set_midgame_clock(env, 200.0)
-    _place(env, "red_sentry", "B_CENTRAL_SLOPE", 0.10)
+    _place(env, "red_sentry", "B_CENTRAL_RAMP", 0.10)
     eng.robots["red_sentry"].weakened = True
     eng.robots["red_sentry"].invuln_timer_s = 30.0
-    _place(env, "red_heavy", "R_HIGHWAY_MID", 0.80)
+    _place(env, "red_heavy", "R_CENTRAL_FOOT", 0.80)
     _place(env, "red_infantry_1", "R_CENTRAL_BUFF", 0.70)
     _place(env, "red_infantry_2", "R_OUTPOST", 0.85)
     _place(env, "blue_infantry_1", "B_CENTRAL_BUFF", 0.85)
-    _place(env, "blue_infantry_2", "B_HIGHWAY_MID", 0.90)
+    _place(env, "blue_infantry_2", "B_CENTRAL_FOOT", 0.90)
     _place(env, "blue_sentry", "B_OUTPOST", 0.90)
-    _place(env, "blue_heavy", "B_HIGHWAY_BACK", 0.90)
-    return "S7: Weakened Respawn -> Cure at Supply", "Revived in-place Weakened (cannot shoot/cap) -> must reach R_SUPPLY!"
+    _place(env, "blue_heavy", "B_FORTRESS", 0.90)
+    return "S7: Weakened Respawn -> Cure", "Revived in-place Weakened (cannot shoot/cap) -> must cure at Supply/Base/Outpost!"
 
 
 def _setup_s8_low_ammo_budget(env: SentryTacticsEnv) -> Tuple[str, str]:
@@ -211,13 +211,13 @@ def _setup_s8_low_ammo_budget(env: SentryTacticsEnv) -> Tuple[str, str]:
     env.reset(seed=108, options={"scenario": sc})
     eng = env.engine
     _set_midgame_clock(env, 330.0)
-    _place(env, "red_sentry", "R_HIGHWAY_MID", 0.90)
+    _place(env, "red_sentry", "R_CENTRAL_FOOT", 0.90)
     eng.robots["red_sentry"].ammo = 55.0  # Only 55 rounds left for final 90s!
-    _place(env, "red_heavy", "R_CENTRAL_EDGE", 0.85)
+    _place(env, "red_heavy", "R_FORTRESS", 0.85)
     _place(env, "red_infantry_1", "R_CENTRAL_BUFF", 0.80)
     _place(env, "red_infantry_2", "R_OUTPOST", 0.80)
     _place(env, "blue_infantry_1", "B_CENTRAL_BUFF", 0.75)
-    _place(env, "blue_infantry_2", "B_HIGHWAY_MID", 0.85)
+    _place(env, "blue_infantry_2", "B_CENTRAL_FOOT", 0.85)
     _place(env, "blue_sentry", "B_OUTPOST", 0.80)
     _place(env, "blue_heavy", "B_BASE", 0.90)
     return "S8: Low Finite Ammo (55/500 left)", "90s left with only 55 rounds -> conserve ammo & play control/breach!"

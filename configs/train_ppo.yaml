@@ -49,6 +49,35 @@ presets:
     eval_episodes: 20
     save_dir: "checkpoints/stage1_fast"
 
+  # v6.0: Official RMUC 2027 V1.0.0 (32-Node 6-Tunnel Exact Fig 5-23 + 6 Stances w/ 15s Enhanced + 10k Base)
+  v6_rmuc2027_v1:
+    total_steps: 2000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.015
+    ent_coef_end: 0.002
+    lr_start: 4.0e-4
+    lr_end: 4.0e-5
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 600000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 200000
+    self_play_pool_max: 8
+    save_dir: "checkpoints/v6_0_rmuc2027_v1"
+
   # v4.1: Official Economy + Outpost Supply + Weakened Safety Mask + Tuned 4-Head Self-Play
   v4_economy_selfplay:
     total_steps: 2000000

@@ -17,7 +17,7 @@ from sentry_sim.rl.ppo import PPOConfig, RecurrentMaskedPPOTrainer
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Train RMUC 2027 Sentry RL Policy (Recurrent Masked PPO)")
-    p.add_argument("--preset", type=str, default="v4_economy_selfplay", choices=["smoke", "stage1_fast", "v3_selfplay", "v4_economy_selfplay", "stage2_full"])
+    p.add_argument("--preset", type=str, default="v6_rmuc2027_v1", choices=["smoke", "stage1_fast", "v3_selfplay", "v4_economy_selfplay", "v6_rmuc2027_v1", "stage2_full"])
     p.add_argument("--total-steps", type=int, default=None)
     p.add_argument("--num-envs", type=int, default=None)
     p.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])

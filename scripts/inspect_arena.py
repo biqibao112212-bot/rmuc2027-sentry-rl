@@ -25,10 +25,10 @@ def main() -> None:
     print(f"Nodes: {graph.num_nodes}, Directed Edges: {len(graph.all_edges)}, LOS Obstacles: {len(graph.obstacles)}\n")
 
     test_routes = [
-        ("R_SUPPLY", "R_CENTRAL_BUFF", "红补给 -> 红中央高地增益点"),
-        ("R_TRAPEZOID", "B_CENTRAL_BUFF", "红梯形高地 -> 蓝中央高地"),
-        ("R_TUNNEL_WEST", "B_OUTPOST", "红隧道西口 -> 蓝前哨站 (绕后)"),
-        ("R_RING_HIGHLAND", "B_CENTRAL_BUFF", "红环形高地 -> 蓝中央高地 (下台阶+跳高地)"),
+        ("R_SUPPLY", "R_OUTPOST", "红补给 -> 红前哨站 (公路隧道捷径)"),
+        ("R_TUNNEL_SOUTH", "B_TRAPEZOID", "红南隧道口 -> 蓝梯形高地 (原飞坡改远高地隧道)"),
+        ("R_CENTRAL_FOOT", "R_CENTRAL_BUFF", "红中央坡脚 -> 红中央高地增益点 (轮腿直跳 vs 12°坡)"),
+        ("R_TRAPEZOID", "R_VANTAGE", "红梯形高地 -> 红制高点 (2027三级台阶)"),
     ]
     for src_id, dst_id, desc in test_routes:
         u = graph.node_by_id[src_id].idx

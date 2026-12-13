@@ -127,7 +127,7 @@ class TeamDirector:
             sneaker = str(self.rng.choice(["infantry_1", "infantry_2", "sentry"]))
             assignments[sneaker] = {
                 "role": "fortress_breach",
-                "target": "ENEMY_BASE",
+                "target": "ENEMY_FORTRESS",
                 "via": str(self.rng.choice(["OWN_TUNNEL", "ENEMY_RING_HIGHLAND"])),
             }
             for s in ("infantry_1", "infantry_2", "sentry"):
@@ -163,7 +163,7 @@ class TeamDirector:
                 pool = OFFENSIVE_ANCHORS if role in ("push", "flank", "siege", "fortress_breach") else (OFFENSIVE_ANCHORS + DEFENSIVE_ANCHORS)
                 assignments[s] = {
                     "role": role,
-                    "target": "OWN_RUNE_ZONE" if role == "activate_rune" else ("ENEMY_BASE" if role == "fortress_breach" else str(self.rng.choice(pool))),
+                    "target": "OWN_RUNE_ZONE" if role == "activate_rune" else ("ENEMY_FORTRESS" if role == "fortress_breach" else str(self.rng.choice(pool))),
                     "via": str(self.rng.choice(["OWN_TUNNEL", "ENEMY_RING_HIGHLAND", "OWN_CENTRAL_SLOPE"])),
                     "fallback": str(self.rng.choice(["OWN_CENTRAL_BUFF", "ENEMY_CENTRAL_BUFF", "OWN_OUTPOST"])),
                 }
@@ -584,7 +584,7 @@ class TeamDirector:
 
         if role == "fortress_breach":
             via = spec.get("via")
-            eb = self.graph.resolve_anchor(self.team, "ENEMY_BASE")
+            eb = self.graph.resolve_anchor(self.team, "ENEMY_FORTRESS")
             if via and len(r.capabilities) > 0:
                 mid_x = self.graph.symmetry_center[0]
                 on_own_half = (r.x < mid_x) if self.team == "red" else (r.x > mid_x)

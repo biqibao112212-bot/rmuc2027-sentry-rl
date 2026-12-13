@@ -14,7 +14,7 @@ from gymnasium import spaces
 from sentry_sim.engine import RMUC2027Engine, ScenarioConfig
 
 CAP_ORDER = ("CRAWL_TUNNEL", "DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL")
-STANCES = ("mobile", "attack", "defense")
+STANCES = ("mobile", "attack", "defense", "enh_mobile", "enh_attack", "enh_defense")
 FIRE_INTENTS = ("combat", "siege", "interact")
 ECON_CMDS = ("hold_gold", "buyback", "remote_heal")
 
@@ -69,16 +69,16 @@ class SentryTacticsEnv(gym.Env):
         else:
             self.action_space = spaces.Discrete(self.num_nodes)
 
-        # Actor POMDP observation layout (164 dims — strictly RoboMaster referee + radar + self LOS):
+        # Actor POMDP observation layout (175 dims — strictly RMUC 2027 V1.0.0 referee + radar + self LOS):
         #   24 global referee, rune, fortress breach, & macro advantage indicators
         # + 7  radar quality, double-vuln, & dart counts (max 4 darts/team)
-        # + 9  0x0208 team gold economy, Tech Core natural income, fortress reserve ammo, buyback/respawn
-        # + 6  territory states (2 x 3)
-        # + 24 own sentry state (weakened, finite ammo/500, stance CD/decay, OOC, fortress active, 4x respawn)
+        # + 10 0x0208 team gold economy, Tech Core natural income, fortress reserve ammo, logistics lambda
+        # + 12 territory states (4 official territories: 2 Outpost + 2 Base x 3)
+        # + 28 own sentry state (weakened, finite ammo/500, stance CD/decay, 3x 15s enhanced budgets, OOC, fortress, 4x respawn)
         # + 30 friendly teammates (3 x 10, from Referee 0x020B + 0x0003)
         # + 64 enemy POMDP beliefs (4 x 16: pos, vel, base dist/closing speed, conf, age, HP, caps)
-        # = 164 float32 features
-        self.obs_dim = 24 + 7 + 9 + 6 + 24 + 30 + 64
+        # = 175 float32 features
+        self.obs_dim = 24 + 7 + 10 + 12 + 28 + 30 + 64
         self.observation_space = spaces.Box(
             low=-2.5, high=2.5, shape=(self.obs_dim,), dtype=np.float32
         )
@@ -110,15 +110,30 @@ class SentryTacticsEnv(gym.Env):
         self.no_cross_midfield_before_s = float(no_cross_midfield_before_s)
 
     def get_action_mask(self) -> np.ndarray:
-        # Official RMUC safety layer: while Weakened (gun locked & capture disabled),
-        # only OWN_SUPPLY is productive so RL never wastes episodes wandering gun-locked.
         sentry = self.engine.robots[f"{self.agent_team}_sentry"]
+        # Official RMUC 2027 Sec 5.3.2 safety layer: while Weakened (gun locked & capture disabled),
+        # allow only valid Weakened cure points: OWN_SUPPLY, OWN_BASE, and friendly controlled OWN_OUTPOST.
         if sentry.alive and sentry.weakened:
             node_mask = np.zeros(self.num_nodes, dtype=bool)
             node_mask[self.engine.graph.resolve_anchor(self.agent_team, "OWN_SUPPLY")] = True
+            node_mask[self.engine.graph.resolve_anchor(self.agent_team, "OWN_BASE")] = True
+            own_ts = self.engine.teams[self.agent_team]
+            own_terr = self.engine.territories.get(f"{self.agent_team}_outpost_territory")
+            if (own_ts.outpost_alive and own_ts.outpost_owner == self.agent_team) or (
+                own_terr is not None and own_terr.controller == self.agent_team and own_terr.status == "full_control"
+            ):
+                node_mask[self.engine.graph.resolve_anchor(self.agent_team, "OWN_OUTPOST")] = True
             return node_mask
 
         node_mask = np.ones(self.num_nodes, dtype=bool)
+        # Mask out any node physically unreachable by Sentry's chassis capabilities (e.g., 3-step Vantage Point)
+        src_idx = sentry.current_node_idx
+        for n in self.engine.graph.nodes:
+            if n.idx != src_idx and not np.isfinite(
+                self.engine.graph.shortest_cost(src_idx, n.idx, sentry.capabilities)
+            ):
+                node_mask[n.idx] = False
+
         for idx in self.forbidden_node_indices:
             node_mask[idx] = False
 
@@ -243,10 +258,10 @@ class SentryTacticsEnv(gym.Env):
         """Pure-win RMUC 2027 tactical reward with natural economic opportunity cost."""
         r = 0.0
 
-        # 1. Core RMUC 2027 Territory & Control Degree
-        r += 0.065 * stats.get("control_delta_diff", 0.0)
-        r += 0.50 * stats.get("territory_flipped_for_us", 0.0)
-        r -= 0.40 * stats.get("territory_flipped_against_us", 0.0)
+        # 1. Core RMUC 2027 V1.0.0 Territory & Control Degree (4 territories: +1/s both outposts, +3/s both bases)
+        r += 0.080 * stats.get("control_delta_diff", 0.0)
+        r += 0.55 * stats.get("territory_flipped_for_us", 0.0)
+        r -= 0.45 * stats.get("territory_flipped_against_us", 0.0)
 
         # 2. Combat, Survival & Weakened Cure
         r += 0.0038 * stats.get("sentry_dmg_dealt", 0.0)
@@ -272,15 +287,15 @@ class SentryTacticsEnv(gym.Env):
                 r -= 0.35
         r -= 0.12 * stats.get("sentry_remote_heal", 0.0)
 
-        # 3. Proactive Base Defense & Early Radar Interception
-        r -= 0.0028 * stats.get("own_base_dmg", 0.0)
+        # 3. Proactive Base Defense & Early Radar Interception (scaled for official 10,000 HP base)
+        r -= 0.0015 * stats.get("own_base_dmg", 0.0)
         r += 0.0040 * stats.get("sentry_base_intercept_dmg", 0.0)
         r += 0.60 * stats.get("sentry_base_intercept_kill", 0.0)
 
-        # 4. Strategic Objectives: Outpost, Base, Fortress Breach, Tech Core Disrupt, Runes
-        r += 0.0030 * stats.get("sentry_outpost_dmg", 0.0)
+        # 4. Strategic Objectives: Outpost (1000 HP), Base (10000 HP), Fortress Breach, Tech Core Disrupt, Runes
+        r += 0.0035 * stats.get("sentry_outpost_dmg", 0.0)
         r += 1.25 * stats.get("sentry_outpost_destroyed", 0.0)
-        r += 0.0020 * stats.get("enemy_base_dmg", 0.0)
+        r += 0.0012 * stats.get("enemy_base_dmg", 0.0)
         r += 1.50 * stats.get("sentry_fortress_breach", 0.0)
         r += 0.80 * stats.get("sentry_disrupt_event", 0.0)
         r += 1.50 * stats.get("sentry_rune_small", 0.0)
@@ -373,7 +388,7 @@ class SentryTacticsEnv(gym.Env):
             ]
         )
 
-        # 3. Official 0x0208 Team Shared Economy & Tech Core Natural Income State (9)
+        # 3. Official 0x0208 Team Shared Economy, Tech Core Natural Income & Base Logistics Lambda (10)
         s = eng.robots[f"{self.agent_team}_sentry"]
         es = eng.robots[f"{self.enemy_team}_sentry"]
         bb_cost = eng.buyback_cost_for(s)
@@ -384,22 +399,25 @@ class SentryTacticsEnv(gym.Env):
         ) / 3.0
         feats.extend(
             [
-                min(2.0, own_ts.gold / 600.0),
-                min(2.0, bb_cost / 400.0),
+                min(2.0, own_ts.gold / 800.0),
+                min(2.0, bb_cost / 500.0),
                 1.0 if eng.can_buyback(s) else 0.0,
                 1.0 if eng.can_remote_heal(s) else 0.0,
                 min(1.5, s.buyback_count / 3.0),
                 min(1.5, s.respawn_timer_s / 60.0),
                 allies_low_ammo,
-                min(1.5, own_ts.tech_core_income_per_10s / 80.0),
-                min(1.0, own_ts.fortress_reserve_ammo / 300.0),
+                min(1.5, own_ts.tech_core_income_per_10s / 120.0),
+                min(1.0, own_ts.fortress_reserve_ammo / 500.0),
+                eng.base_logistics_lambda(self.agent_team),
             ]
         )
 
-        # 4. Territory states (6)
+        # 4. Territory states (4 official RMUC 2027 territories x 3 = 12)
         for tkey in (
             f"{self.agent_team}_outpost_territory",
             f"{self.enemy_team}_outpost_territory",
+            f"{self.agent_team}_base_territory",
+            f"{self.enemy_team}_base_territory",
         ):
             tr = eng.territories[tkey]
             feats.extend(
@@ -410,11 +428,12 @@ class SentryTacticsEnv(gym.Env):
                 ]
             )
 
-        # 5. Own Sentry state + Official RMUC 2027 Stance CD/Decay, OOC & 4x Respawn flags (24)
+        # 5. Own Sentry state + Official RMUC 2027 Stance CD/Decay, 3x 15s Enhanced Budgets, OOC & 4x Respawn (28)
         sx, sy = self._norm_xy(s.x, s.y)
-        stance_norm = STANCES.index(s.stance) / 2.0 if s.stance in STANCES else 0.0
+        stance_norm = STANCES.index(s.stance) / max(1.0, float(len(STANCES) - 1)) if s.stance in STANCES else 0.0
         intent_norm = FIRE_INTENTS.index(s.fire_intent) / 2.0 if s.fire_intent in FIRE_INTENTS else 0.0
         decay_t = float(eng.rules.get("sentry_stance_rules", {}).get("decay_threshold_s", 180.0))
+        enh_cap = float(eng.rules.get("sentry_stance_rules", {}).get("enhanced_budget_s", 15.0))
         cd_max = float(eng.rules.get("sentry_stance_rules", {}).get("switch_cooldown_s", 5.0))
         feats.extend(
             [
@@ -436,8 +455,12 @@ class SentryTacticsEnv(gym.Env):
                 max(0.0, min(1.0, s.rune_attempt_progress_s / 6.5)),
                 min(1.0, self._steps_since_target_change / 15.0),
                 min(1.0, s.stance_switch_cd_s / max(1.0, cd_max)),
+                max(0.0, 1.0 - s.stance_mobile_used_s / max(1.0, decay_t)),
                 max(0.0, 1.0 - s.stance_attack_used_s / max(1.0, decay_t)),
                 max(0.0, 1.0 - s.stance_defense_used_s / max(1.0, decay_t)),
+                max(0.0, 1.0 - s.enh_mobile_used_s / max(1.0, enh_cap)),
+                max(0.0, 1.0 - s.enh_attack_used_s / max(1.0, enh_cap)),
+                max(0.0, 1.0 - s.enh_defense_used_s / max(1.0, enh_cap)),
                 1.0 if eng.is_out_of_combat(s) else 0.0,
                 1.0 if s.remote_heal_pending_s > 0.0 else 0.0,
                 1.0 if eng.is_fortress_active(self.agent_team) else 0.0,

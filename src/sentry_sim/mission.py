@@ -149,7 +149,7 @@ class MissionQueueController:
             if opp_ts.base_armor_open or opp_ts.base_force_open_timer_s > 0.0:
                 self._advance(eng.t, "enemy_base_armor_opened")
                 return self._current_action_or_rl(env, rl_act_np)
-            node_idx = eng.graph.resolve_anchor(team, "ENEMY_BASE")
+            node_idx = eng.graph.resolve_anchor(team, "ENEMY_FORTRESS")
             stance = "defense" if sentry.current_node_idx == node_idx else "mobile"
             return np.array([node_idx, STANCES.index(stance), FIRE_INTENTS.index("interact"), 0], dtype=np.int64)
 
