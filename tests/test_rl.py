@@ -177,3 +177,93 @@ def test_true_self_play_enemy_sentry_execution_and_ego_mirroring(tmp_path):
         if done:
             break
 
+
+def test_v80_pointer_head_deploy_parity_onnx_and_mirrored_self_play(tmp_path):
+    """Verify v8.0 Node-Aware Pointer Head parity, ONNX export validity, and dynamic steps_since_target_change in Self-Play."""
+    import onnx
+    from sentry_sim.rl.self_play import HistoricalSentryOpponent
+
+    env = SentryTacticsEnv(configs_dir=ROOT / "configs", include_stance=True, force_full_match=True, seed=80)
+    obs, info = env.reset(seed=80, options={"no_cross_midfield_before_s": 90.0})
+
+    ac = RecurrentMaskedActorCritic(
+        obs_dim=env.obs_dim,
+        critic_dim=env.critic_dim,
+        num_nodes=env.num_nodes,
+        num_stances=env.num_stances,
+        num_intents=env.num_intents,
+        num_econ=env.num_econ,
+        hidden_dim=64,
+        include_stance=True,
+        node_feat_dim=env.node_feat_dim,
+    )
+    ac.eval()
+
+    obs_t = torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0)
+    cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32).unsqueeze(0)
+    mask_t = torch.as_tensor(info["action_mask"], dtype=torch.bool).unsqueeze(0)
+    emask_t = torch.as_tensor(info["econ_mask"], dtype=torch.bool).unsqueeze(0)
+    nf_t = torch.as_tensor(info["node_feats"], dtype=torch.float32).unsqueeze(0)
+    h_a, h_c = ac.init_hidden(1, torch.device("cpu"))
+
+    for _ in range(25):
+        act, logp, val, _, _ = ac.act(
+            obs_t, cs_t, mask_t, h_a, h_c, econ_mask=emask_t, deterministic=False, node_feats=nf_t
+        )
+        assert bool(info["action_mask"][int(act[0, 0].item())]) is True
+        assert torch.isfinite(logp).all() and torch.isfinite(val).all()
+
+    # Exact parity between SentryDeployActor and RecurrentMaskedActorCritic (Pointer Head)
+    deploy = SentryDeployActor(ac).eval()
+    nl_d, sl_d, il_d, el_d, h_d = deploy(obs_t, mask_t.float(), emask_t.float(), h_a, nf_t)
+    nl_a, sl_a, il_a, el_a, h_a2 = ac.forward_actor_step(obs_t, h_a, node_feats=nf_t)
+    assert torch.allclose(nl_d, ac._mask_logits(nl_a, mask_t), atol=1e-4)
+    assert torch.allclose(sl_d, sl_a, atol=1e-5)
+    assert torch.allclose(il_d, il_a, atol=1e-5)
+    assert torch.allclose(el_d, ac._mask_logits(el_a, emask_t), atol=1e-4)
+    assert torch.allclose(h_d, h_a2, atol=1e-5)
+
+    # ONNX export verification
+    onnx_p = tmp_path / "pointer_actor.onnx"
+    torch.onnx.export(
+        deploy,
+        (obs_t, mask_t.float(), emask_t.float(), h_a, nf_t),
+        str(onnx_p),
+        input_names=["obs", "action_mask", "econ_mask", "h_in", "node_feats"],
+        output_names=["node_logits", "stance_logits", "intent_logits", "econ_logits", "h_out"],
+        opset_version=17,
+        dynamo=False,
+    )
+    onnx.checker.check_model(onnx.load(str(onnx_p)))
+
+    # Mirrored Self-Play with Pointer Head + dynamic steps_since_target_change tracking
+    ckpt_p = tmp_path / "pointer_snap.pt"
+    torch.save(
+        {
+            "arch": {
+                "obs_dim": env.obs_dim,
+                "critic_dim": env.critic_dim,
+                "num_nodes": env.num_nodes,
+                "num_stances": env.num_stances,
+                "num_intents": env.num_intents,
+                "num_econ": env.num_econ,
+                "hidden_dim": 64,
+                "include_stance": True,
+                "node_feat_dim": env.node_feat_dim,
+            },
+            "model_state_dict": ac.state_dict(),
+        },
+        ckpt_p,
+    )
+    opp = HistoricalSentryOpponent(ckpt_p, enemy_team="blue", device="cpu")
+    env.set_enemy_sentry_policy(opp)
+    legal = np.flatnonzero(info["action_mask"])
+    for _ in range(6):
+        obs, _, done, _, info = env.step(np.array([int(legal[0]), 0, 0, 0], dtype=np.int64))
+        bs_tgt = env.engine.robots["blue_sentry"].target_node_idx
+        assert "forbidden_blue" not in env.engine.graph.nodes[bs_tgt].tags
+        if done:
+            break
+    assert opp._last_ego_node >= 0
+
+

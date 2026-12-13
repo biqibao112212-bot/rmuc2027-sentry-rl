@@ -62,12 +62,23 @@ def _draw_official_v1_terrain(ax: plt.Axes, w: float = 28.0, h: float = 15.0, de
     ):
         ax.add_patch(patches.Polygon(poly, closed=True, fc="#334155", ec=ec, lw=1.4, alpha=0.42, zorder=0))
 
-    # 4. Bumpy Highway Sections (Red x=[4.6, 7.6], Blue x=[20.4, 23.4])
-    red_bump = [(4.60, 0.25), (7.60, 0.25), (7.60, 2.50), (4.60, 2.50)]
-    for poly in (red_bump, _mirror_poly(red_bump, w, h)):
-        ax.add_patch(patches.Polygon(poly, closed=True, fc="#1e293b", ec="#64748b", lw=1.0, hatch="///", alpha=0.35, zorder=0))
+    # 4. Elevated Highway Deck (z=0.20m — higher than Base floor z=0.0m, slightly below Central Highland z=0.35-0.40m!)
+    red_hw_deck = [(7.80, 0.15), (14.40, 0.15), (14.40, 2.55), (7.80, 2.35)]
+    for poly, ec in (
+        (red_hw_deck, "#94a3b8"),
+        (_mirror_poly(red_hw_deck, w, h), "#94a3b8"),
+    ):
+        ax.add_patch(patches.Polygon(poly, closed=True, fc="#334155", ec=ec, lw=1.0, alpha=0.45, zorder=0))
 
-    # 5. Centerline Bases & Fortresses (y = 7.5m) + [8] Lowland Highland-Crossing strips (x=8.8m / 19.2m)
+    # Bumpy Highway Sections + U-turn Platform (slow fallback for Heavy/Standard ONLY; Tunnel/Leg never use!)
+    red_bump = [(4.10, 0.15), (7.80, 0.15), (7.80, 2.25), (4.10, 2.25)]
+    for poly in (red_bump, _mirror_poly(red_bump, w, h)):
+        ax.add_patch(patches.Polygon(poly, closed=True, fc="#1e293b", ec="#ef4444", lw=1.2, ls=":", hatch="///", alpha=0.45, zorder=0))
+    # Highlight [2] 200mm Highway Step (west of [3] Tunnel, x=7.9..9.0m, y=2.35m)
+    ax.plot([7.95, 9.00], [2.35, 2.35], color="#06b6d4", lw=3.2, solid_capstyle="butt", zorder=2)
+    ax.plot([19.00, 20.05], [12.65, 12.65], color="#06b6d4", lw=3.2, solid_capstyle="butt", zorder=2)
+
+    # 5. Centerline Bases & Fortresses (y = 7.5m) + [8] Lowland Highland-Crossing strips (x=8.7m / 19.3m)
     for (cx, cy, r_hex, col) in (
         (2.41, 7.50, 1.45, "#ef4444"),
         (6.57, 7.50, 1.15, "#f87171"),
@@ -77,46 +88,60 @@ def _draw_official_v1_terrain(ax: plt.Axes, w: float = 28.0, h: float = 15.0, de
         ax.add_patch(
             patches.RegularPolygon((cx, cy), numVertices=6, radius=r_hex, fc=col, ec=col, lw=1.4, alpha=0.22, zorder=0)
         )
-    for x0 in (8.40, 18.85):
-        ax.add_patch(patches.Rectangle((x0, 6.15), 0.75, 2.70, fc="#16a34a", ec="#4ade80", lw=1.0, alpha=0.25, zorder=0))
+    for x0 in (8.65, 18.60):
+        ax.add_patch(patches.Rectangle((x0, 6.05), 0.75, 2.90, fc="#16a34a", ec="#4ade80", lw=1.0, alpha=0.25, zorder=0))
 
-    # 6. Hexagonal Central Highland ([16] 中央高地, 10.82m x 7.74m slanted hexagonal ring)
+    # 6. STRICTLY ENCLOSED Hexagonal Central Highland ([16] 中央高地, 10.82m x 7.74m, z=0.35-0.40m, INCLUDES R_OUTPOST & B_OUTPOST!)
     central_outer = [
-        (10.35, 5.60),
-        (10.35, 9.40),
-        (13.40, 12.60),
-        (16.20, 12.60),
-        (17.65, 9.40),
-        (17.65, 5.60),
-        (14.60, 2.40),
-        (11.80, 2.40),
+        (10.25, 5.70),
+        (10.25, 9.30),
+        (13.25, 12.15),
+        (17.45, 12.15),
+        (17.75, 9.30),
+        (17.75, 5.70),
+        (14.75, 2.85),
+        (10.55, 2.85),
     ]
-    ax.add_patch(patches.Polygon(central_outer, closed=True, fc="#334155", ec="#22c55e", lw=1.5, alpha=0.36, zorder=0))
+    ax.add_patch(
+        patches.Polygon(central_outer, closed=True, fc="#42331b", ec="#f59e0b", lw=2.6, alpha=0.58, zorder=0)
+    )
+    # Highlight West & East 2988mm 2-Tier Steps (二级台阶: Leg/Hybrid ONLY!)
+    for x_step in (10.25, 17.75):
+        ax.plot([x_step, x_step], [6.00, 9.00], color="#06b6d4", lw=4.5, solid_capstyle="butt", zorder=2)
 
     # Central Highland E/W green buff strips (Fig 5-23 [12])
     for x0 in (11.05, 16.20):
-        ax.add_patch(patches.Rectangle((x0, 5.80), 0.75, 3.40, fc="#16a34a", ec="#4ade80", lw=1.1, alpha=0.35, zorder=0))
+        ax.add_patch(patches.Rectangle((x0, 5.80), 0.75, 3.40, fc="#16a34a", ec="#4ade80", lw=1.1, alpha=0.38, zorder=1))
 
     # 7. Central Island: Energy Mechanism ([18]) directly above Red/Blue Tech Core Assembly ([20]/[8])
     island = [(12.35, 8.15), (13.85, 9.55), (15.65, 6.85), (14.15, 5.45)]
-    ax.add_patch(patches.Polygon(island, closed=True, fc="#451a03", ec="#f59e0b", lw=1.6, alpha=0.55, zorder=1))
+    ax.add_patch(patches.Polygon(island, closed=True, fc="#451a03", ec="#f59e0b", lw=1.6, alpha=0.65, zorder=1))
     if detailed:
         ax.text(14.0, 7.50, "RUNE +\nTECH CORE", color="#fef08a", fontsize=6.5, fontweight="bold", ha="center", va="center", zorder=4)
 
-    # 8. Subtle architectural labels for all 6 official tunnels & key structures
+    # 8. Clear architectural labels for Central Highland boundary, 2-Tier Steps, 12-deg Ramps, and all 6 official tunnels
     if detailed:
+        ax.text(14.00, 11.45, "CENTRAL HIGHLAND PLATEAU (z=0.35-0.40m)", color="#fde68a", fontsize=6.0, fontweight="bold", ha="center", va="center", zorder=4)
+        ax.text(11.10, 0.55, "Elevated Highway (z=0.20m)", color="#cbd5e1", fontsize=5.2, ha="center", va="center", zorder=2)
+        ax.text(16.90, 14.45, "Elevated Highway (z=0.20m)", color="#cbd5e1", fontsize=5.2, ha="center", va="center", zorder=2)
+        ax.text(10.05, 8.65, "2-Tier\nSteps", color="#22d3ee", fontsize=5.5, fontweight="bold", ha="right", va="center", zorder=4)
+        ax.text(17.95, 6.35, "2-Tier\nSteps", color="#22d3ee", fontsize=5.5, fontweight="bold", ha="left", va="center", zorder=4)
+        ax.text(11.75, 3.25, "12° Ramp", color="#4ade80", fontsize=5.5, fontweight="bold", ha="left", va="center", zorder=4)
+        ax.text(16.25, 11.75, "12° Ramp", color="#4ade80", fontsize=5.5, fontweight="bold", ha="right", va="center", zorder=4)
         ax.text(1.45, 12.75, "Vantage (3-step)", color="#fca5a5", fontsize=6.0, ha="center", va="bottom", zorder=1)
         ax.text(26.55, 2.25, "Vantage (3-step)", color="#93c5fd", fontsize=6.0, ha="center", va="top", zorder=1)
-        ax.text(5.80, 14.18, "Trapezoid Highland", color="#cbd5e1", fontsize=6.5, ha="center", va="center", zorder=1)
-        ax.text(22.20, 0.82, "Trapezoid Highland", color="#cbd5e1", fontsize=6.5, ha="center", va="center", zorder=1)
-        ax.text(6.10, 0.55, "Bumpy Road", color="#94a3b8", fontsize=5.8, ha="center", va="center", zorder=1)
-        ax.text(21.90, 14.45, "Bumpy Road", color="#94a3b8", fontsize=5.8, ha="center", va="center", zorder=1)
-        ax.text(8.15, 2.30, "[3] HW\nTunnel", color="#fbbf24", fontsize=5.8, fontweight="bold", ha="right", va="center", zorder=4)
-        ax.text(19.85, 12.70, "[3] HW\nTunnel", color="#fbbf24", fontsize=5.8, fontweight="bold", ha="left", va="center", zorder=4)
-        ax.text(14.00, 0.25, "[5] Far-HL Tunnel (ex-Fly)", color="#fbbf24", fontsize=5.8, fontweight="bold", ha="center", va="bottom", zorder=4)
-        ax.text(14.00, 14.75, "[5] Far-HL Tunnel (ex-Fly)", color="#fbbf24", fontsize=5.8, fontweight="bold", ha="center", va="top", zorder=4)
-        ax.text(15.20, 2.38, "[6] Near-HL", color="#fde68a", fontsize=5.6, fontweight="bold", ha="center", va="bottom", zorder=4)
-        ax.text(12.80, 12.62, "[6] Near-HL", color="#fde68a", fontsize=5.6, fontweight="bold", ha="center", va="top", zorder=4)
+        ax.text(5.80, 14.18, "Trapezoid Highland (z=0.20m)", color="#cbd5e1", fontsize=6.2, ha="center", va="center", zorder=1)
+        ax.text(22.20, 0.82, "Trapezoid Highland (z=0.20m)", color="#cbd5e1", fontsize=6.2, ha="center", va="center", zorder=1)
+        ax.text(5.95, 1.15, "Bumpy Road\n(Heavy Only)", color="#fca5a5", fontsize=5.6, fontweight="bold", ha="center", va="center", zorder=2)
+        ax.text(22.05, 13.85, "Bumpy Road\n(Heavy Only)", color="#fca5a5", fontsize=5.6, fontweight="bold", ha="center", va="center", zorder=2)
+        ax.text(8.45, 2.65, "[2] 200mm\nStep", color="#22d3ee", fontsize=5.2, fontweight="bold", ha="center", va="bottom", zorder=4)
+        ax.text(19.55, 12.35, "[2] 200mm\nStep", color="#22d3ee", fontsize=5.2, fontweight="bold", ha="center", va="top", zorder=4)
+        ax.text(10.05, 2.45, "[3] HW Tunnel\n(0.80×0.35m, 15°)", color="#fbbf24", fontsize=5.3, fontweight="bold", ha="left", va="center", zorder=4)
+        ax.text(17.95, 12.55, "[3] HW Tunnel\n(0.80×0.35m, 15°)", color="#fbbf24", fontsize=5.3, fontweight="bold", ha="right", va="center", zorder=4)
+        ax.text(14.10, 0.18, "[5] Far-HL Tunnel", color="#fbbf24", fontsize=5.6, fontweight="bold", ha="center", va="bottom", zorder=4)
+        ax.text(13.90, 14.82, "[5] Far-HL Tunnel", color="#fbbf24", fontsize=5.6, fontweight="bold", ha="center", va="top", zorder=4)
+        ax.text(14.70, 2.25, "[6] Near-HL", color="#fde68a", fontsize=5.4, fontweight="bold", ha="center", va="bottom", zorder=4)
+        ax.text(13.30, 12.75, "[6] Near-HL", color="#fde68a", fontsize=5.4, fontweight="bold", ha="center", va="top", zorder=4)
 
 
 def _draw_arena_base(ax: plt.Axes, graph: ArenaGraph, show_labels: bool = True) -> None:

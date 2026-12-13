@@ -270,8 +270,13 @@ def record_match_data(
             cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32, device=device).unsqueeze(0)
             nmask_t = torch.as_tensor(info["action_mask"], dtype=torch.bool, device=device).unsqueeze(0)
             emask_t = torch.as_tensor(info["econ_mask"], dtype=torch.bool, device=device).unsqueeze(0)
+            nf_t = (
+                torch.as_tensor(info["node_feats"], dtype=torch.float32, device=device).unsqueeze(0)
+                if model.node_feat_dim > 0 and "node_feats" in info
+                else None
+            )
             with torch.no_grad():
-                n_logits, s_logits, i_logits, e_logits, h_a = model.forward_actor_step(obs_t, h_a)
+                n_logits, s_logits, i_logits, e_logits, h_a = model.forward_actor_step(obs_t, h_a, node_feats=nf_t)
                 val, h_c = model.forward_critic_step(cs_t, h_c)
                 raw_aux = model.aux_head(h_a.squeeze(0)).squeeze(0)
                 aux_vals = [

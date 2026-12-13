@@ -37,6 +37,7 @@ class PPOConfig:
     max_grad_norm: float = 0.5
     hidden_dim: int = 128
     include_stance: bool = True
+    use_pointer_head: bool = True
     augment_human_directives: bool = True
     seed: int = 2027
     device: str = "auto"
@@ -91,6 +92,7 @@ class RecurrentMaskedPPOTrainer:
             num_econ=self.vec_env.num_econ,
             hidden_dim=cfg.hidden_dim,
             include_stance=cfg.include_stance,
+            node_feat_dim=self.vec_env.node_feat_dim if cfg.use_pointer_head else 0,
         ).to(self.device)
 
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=cfg.lr_start, eps=1e-5)
@@ -135,6 +137,7 @@ class RecurrentMaskedPPOTrainer:
                 "num_econ": self.model.num_econ,
                 "hidden_dim": self.model.hidden_dim,
                 "include_stance": self.model.include_stance,
+                "node_feat_dim": self.model.node_feat_dim,
             },
             "extra": extra or {},
         }
@@ -163,8 +166,20 @@ class RecurrentMaskedPPOTrainer:
                 cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32, device=self.device).unsqueeze(0)
                 mask_t = torch.as_tensor(info["action_mask"], dtype=torch.bool, device=self.device).unsqueeze(0)
                 emask_t = torch.as_tensor(info["econ_mask"], dtype=torch.bool, device=self.device).unsqueeze(0)
+                nf_t = (
+                    torch.as_tensor(info["node_feats"], dtype=torch.float32, device=self.device).unsqueeze(0)
+                    if self.model.node_feat_dim > 0
+                    else None
+                )
                 act, _, _, h_a, h_c = self.model.act(
-                    obs_t, cs_t, mask_t, h_a, h_c, econ_mask=emask_t, deterministic=True
+                    obs_t,
+                    cs_t,
+                    mask_t,
+                    h_a,
+                    h_c,
+                    econ_mask=emask_t,
+                    deterministic=True,
+                    node_feats=nf_t,
                 )
                 obs, r, done, _, info = env.step(act.squeeze(0).cpu().numpy())
                 ep_r += float(r)
@@ -200,6 +215,7 @@ class RecurrentMaskedPPOTrainer:
         critic_buf = torch.zeros((T, N, self.vec_env.critic_dim), dtype=torch.float32)
         mask_buf = torch.zeros((T, N, self.vec_env.num_nodes), dtype=torch.bool)
         emask_buf = torch.zeros((T, N, self.vec_env.num_econ), dtype=torch.bool)
+        nf_buf = torch.zeros((T, N, self.vec_env.num_nodes, self.vec_env.node_feat_dim), dtype=torch.float32)
         act_shape = (T, N, 4) if cfg.include_stance else (T, N)
         act_buf = torch.zeros(act_shape, dtype=torch.long)
         logp_buf = torch.zeros((T, N), dtype=torch.float32)
@@ -210,11 +226,12 @@ class RecurrentMaskedPPOTrainer:
         ha_chunk_buf = torch.zeros((num_chunks_per_env, N, cfg.hidden_dim), dtype=torch.float32)
         hc_chunk_buf = torch.zeros((num_chunks_per_env, N, cfg.hidden_dim), dtype=torch.float32)
 
-        obs_np, cs_np, mask_np, emask_np = self.vec_env.reset(base_seed=cfg.seed)
+        obs_np, cs_np, mask_np, emask_np, nf_np = self.vec_env.reset(base_seed=cfg.seed)
         next_obs = torch.as_tensor(obs_np, dtype=torch.float32)
         next_cs = torch.as_tensor(cs_np, dtype=torch.float32)
         next_mask = torch.as_tensor(mask_np, dtype=torch.bool)
         next_emask = torch.as_tensor(emask_np, dtype=torch.bool)
+        next_nf = torch.as_tensor(nf_np, dtype=torch.float32)
         next_done = torch.zeros(N, dtype=torch.float32)
         h_a, h_c = self.model.init_hidden(N, self.device)
 
@@ -240,6 +257,7 @@ class RecurrentMaskedPPOTrainer:
                     critic_buf[t] = next_cs
                     mask_buf[t] = next_mask
                     emask_buf[t] = next_emask
+                    nf_buf[t] = next_nf
                     done_buf[t] = next_done
 
                     act_t, logp_t, val_t, h_a, h_c = self.model.act(
@@ -251,17 +269,19 @@ class RecurrentMaskedPPOTrainer:
                         econ_mask=next_emask.to(self.device),
                         done=next_done.to(self.device),
                         deterministic=False,
+                        node_feats=next_nf.to(self.device) if self.model.node_feat_dim > 0 else None,
                     )
                     act_buf[t] = act_t.cpu()
                     logp_buf[t] = logp_t.cpu()
                     val_buf[t] = val_t.cpu()
 
-                    o_np, c_np, m_np, em_np, r_np, d_np, summaries = self.vec_env.step(act_buf[t].numpy())
+                    o_np, c_np, m_np, em_np, nf_np, r_np, d_np, summaries = self.vec_env.step(act_buf[t].numpy())
                     rew_buf[t] = torch.as_tensor(r_np, dtype=torch.float32)
                     next_obs = torch.as_tensor(o_np, dtype=torch.float32)
                     next_cs = torch.as_tensor(c_np, dtype=torch.float32)
                     next_mask = torch.as_tensor(m_np, dtype=torch.bool)
                     next_emask = torch.as_tensor(em_np, dtype=torch.bool)
+                    next_nf = torch.as_tensor(nf_np, dtype=torch.float32)
                     next_done = torch.as_tensor(d_np, dtype=torch.float32)
 
                     self.global_step += N
@@ -305,6 +325,7 @@ class RecurrentMaskedPPOTrainer:
                 c_crit = to_chunks(critic_buf).to(self.device)
                 c_mask = to_chunks(mask_buf).to(self.device)
                 c_emask = to_chunks(emask_buf).to(self.device)
+                c_nf = to_chunks(nf_buf).to(self.device) if self.model.node_feat_dim > 0 else None
                 c_act = to_chunks(act_buf).to(self.device)
                 c_logp = to_chunks(logp_buf).to(self.device)
                 c_adv = to_chunks(adv_buf).to(self.device)
@@ -333,6 +354,7 @@ class RecurrentMaskedPPOTrainer:
                             c_ha0[mb_t].unsqueeze(0),
                             c_hc0[mb_t].unsqueeze(0),
                             return_aux=True,
+                            node_feats_seq=c_nf[:, mb_t] if c_nf is not None else None,
                         )
 
                         ratio = (new_logp - c_logp[:, mb_t]).exp()

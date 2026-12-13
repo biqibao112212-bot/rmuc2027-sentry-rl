@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Optional, Tuple
 
 import numpy as np
@@ -38,6 +39,7 @@ class RecurrentMaskedActorCritic(nn.Module):
         num_econ: int = 3,
         hidden_dim: int = 128,
         include_stance: bool = True,
+        node_feat_dim: int = 0,
     ) -> None:
         super().__init__()
         self.obs_dim = obs_dim
@@ -48,6 +50,7 @@ class RecurrentMaskedActorCritic(nn.Module):
         self.num_econ = num_econ
         self.hidden_dim = hidden_dim
         self.include_stance = include_stance
+        self.node_feat_dim = int(node_feat_dim)
 
         # --- Actor (Strictly Real-World POMDP) ---
         self.actor_enc = nn.Sequential(
@@ -59,6 +62,21 @@ class RecurrentMaskedActorCritic(nn.Module):
         )
         self.actor_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=False)
         self.node_head = _ortho_init(nn.Linear(hidden_dim, num_nodes), gain=0.01)
+        if self.node_feat_dim > 0:
+            # v8.0 Hybrid Residual Node-Aware Pointer / Cross-Attention Head (ONNX-native!):
+            # Combines live geometric/semantic attention (ptr_logits) + fast direct residual (node_head)
+            self.node_key_enc = nn.Sequential(
+                nn.LayerNorm(self.node_feat_dim),
+                _ortho_init(nn.Linear(self.node_feat_dim, 96)),
+                nn.SiLU(),
+                _ortho_init(nn.Linear(96, hidden_dim)),
+            )
+            self.node_query_proj = _ortho_init(nn.Linear(hidden_dim, hidden_dim), gain=0.5)
+            self.node_score_bias = _ortho_init(nn.Linear(hidden_dim, 1), gain=0.05)
+        else:
+            self.node_key_enc = None
+            self.node_query_proj = None
+            self.node_score_bias = None
         # Training-only Auxiliary Supervised Head on Actor GRU hidden state (stripped on ONNX export -> 0 deploy cost!):
         # Predicts [aim_hit_rate_diff, own_fault_active, opp_fault_active, radar_anomaly_active] from pure legal obs!
         self.aux_head = _ortho_init(nn.Linear(hidden_dim, 4), gain=0.5)
@@ -111,18 +129,35 @@ class RecurrentMaskedActorCritic(nn.Module):
             outs.append(out_t)
         return torch.cat(outs, dim=0), h
 
+    def _compute_node_logits(
+        self,
+        gru_out: torch.Tensor,
+        node_feats: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        base_logits = self.node_head(gru_out)
+        if self.node_feat_dim > 0 and self.node_key_enc is not None:
+            if node_feats is None:
+                raise ValueError("node_feats tensor is required when node_feat_dim > 0")
+            keys = self.node_key_enc(node_feats)                  # (..., N, H)
+            query = self.node_query_proj(gru_out).unsqueeze(-2)   # (..., 1, H)
+            scale = 1.0 / math.sqrt(float(self.hidden_dim))
+            ptr_logits = (keys * query).sum(dim=-1) * scale + self.node_score_bias(keys).squeeze(-1)
+            return base_logits + ptr_logits
+        return base_logits
+
     def forward_actor_step(
         self,
         obs: torch.Tensor,
         h_a: torch.Tensor,
         done: Optional[torch.Tensor] = None,
+        node_feats: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor], Optional[torch.Tensor], torch.Tensor]:
         if done is not None:
             h_a = h_a * (1.0 - done).view(1, -1, 1)
         feat = self.actor_enc(obs).unsqueeze(0)
         out, next_ha = self.actor_gru(feat, h_a)
         out = out.squeeze(0)
-        node_logits = self.node_head(out)
+        node_logits = self._compute_node_logits(out, node_feats)
         stance_logits = self.stance_head(out) if self.stance_head is not None else None
         intent_logits = self.intent_head(out) if self.intent_head is not None else None
         econ_logits = self.econ_head(out) if self.econ_head is not None else None
@@ -156,8 +191,11 @@ class RecurrentMaskedActorCritic(nn.Module):
         econ_mask: Optional[torch.Tensor] = None,
         done: Optional[torch.Tensor] = None,
         deterministic: bool = False,
+        node_feats: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        node_logits, stance_logits, intent_logits, econ_logits, next_ha = self.forward_actor_step(obs, h_a, done)
+        node_logits, stance_logits, intent_logits, econ_logits, next_ha = self.forward_actor_step(
+            obs, h_a, done, node_feats=node_feats
+        )
         value, next_hc = self.forward_critic_step(critic_state, h_c, done)
 
         masked_node = self._mask_logits(node_logits, action_mask)
@@ -196,11 +234,12 @@ class RecurrentMaskedActorCritic(nn.Module):
         h_a0: torch.Tensor,
         h_c0: torch.Tensor,
         return_aux: bool = False,
+        node_feats_seq: Optional[torch.Tensor] = None,
     ):
         enc_a = self.actor_enc(obs_seq)
         gru_a, _ = self._run_gru_seq(self.actor_gru, enc_a, h_a0, dones_seq)
 
-        node_logits = self._mask_logits(self.node_head(gru_a), mask_seq)
+        node_logits = self._mask_logits(self._compute_node_logits(gru_a, node_feats_seq), mask_seq)
         node_dist = Categorical(logits=node_logits)
 
         if self.include_stance and self.stance_head is not None and self.intent_head is not None and self.econ_head is not None:
@@ -241,24 +280,26 @@ class SentryDeployActor(nn.Module):
     def __init__(self, ac: RecurrentMaskedActorCritic) -> None:
         super().__init__()
         self.include_stance = ac.include_stance
+        self.node_feat_dim = ac.node_feat_dim
+        self.hidden_dim = ac.hidden_dim
         self.actor_enc = ac.actor_enc
         self.actor_gru = ac.actor_gru
         self.node_head = ac.node_head
+        self.node_key_enc = ac.node_key_enc
+        self.node_query_proj = ac.node_query_proj
+        self.node_score_bias = ac.node_score_bias
         self.stance_head = ac.stance_head
         self.intent_head = ac.intent_head
         self.econ_head = ac.econ_head
 
-    def forward(
+    def _finish(
         self,
-        obs: torch.Tensor,          # (1, obs_dim)
-        action_mask: torch.Tensor,  # (1, num_nodes) float 0/1
-        econ_mask: torch.Tensor,    # (1, 3) float 0/1
-        h_in: torch.Tensor,         # (1, 1, hidden_dim)
+        out: torch.Tensor,
+        node_logits: torch.Tensor,
+        action_mask: torch.Tensor,
+        econ_mask: torch.Tensor,
+        h_out: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        feat = self.actor_enc(obs).unsqueeze(0)
-        out, h_out = self.actor_gru(feat, h_in)
-        out = out.squeeze(0)
-        node_logits = self.node_head(out)
         mask_f = action_mask.to(node_logits.dtype)
         node_logits = node_logits * mask_f + (1.0 - mask_f) * (-1e9)
         if self.stance_head is not None and self.intent_head is not None and self.econ_head is not None:
@@ -268,6 +309,27 @@ class SentryDeployActor(nn.Module):
             ef = econ_mask.to(econ_raw.dtype)
             econ_logits = econ_raw * ef + (1.0 - ef) * (-1e9)
         else:
-            zeros = torch.zeros((obs.shape[0], 3), dtype=node_logits.dtype, device=node_logits.device)
+            zeros = torch.zeros((out.shape[0], 3), dtype=node_logits.dtype, device=node_logits.device)
             stance_logits, intent_logits, econ_logits = zeros, zeros, zeros
         return node_logits, stance_logits, intent_logits, econ_logits, h_out
+
+    def forward(
+        self,
+        obs: torch.Tensor,                      # (1, obs_dim)
+        action_mask: torch.Tensor,              # (1, num_nodes) float 0/1
+        econ_mask: torch.Tensor,                # (1, 3) float 0/1
+        h_in: torch.Tensor,                     # (1, 1, hidden_dim)
+        node_feats: Optional[torch.Tensor] = None,  # (1, num_nodes, node_feat_dim) when pointer head active
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        feat = self.actor_enc(obs).unsqueeze(0)
+        out, h_out = self.actor_gru(feat, h_in)
+        out = out.squeeze(0)
+        node_logits = self.node_head(out)
+        if self.node_feat_dim > 0 and self.node_key_enc is not None:
+            assert node_feats is not None
+            keys = self.node_key_enc(node_feats)
+            query = self.node_query_proj(out).unsqueeze(-2)
+            scale = 1.0 / math.sqrt(float(self.hidden_dim))
+            ptr_logits = (keys * query).sum(dim=-1) * scale + self.node_score_bias(keys).squeeze(-1)
+            node_logits = node_logits + ptr_logits
+        return self._finish(out, node_logits, action_mask, econ_mask, h_out)

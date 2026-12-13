@@ -253,7 +253,12 @@ def run_scenario_probe(
     obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
     cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32, device=device).unsqueeze(0)
     mask_t = torch.as_tensor(info["action_mask"], dtype=torch.bool, device=device).unsqueeze(0)
-    n_logits, s_logits, i_logits, _, _ = model.forward_actor_step(obs_t, h_a)
+    nf_t = (
+        torch.as_tensor(info["node_feats"], dtype=torch.float32, device=device).unsqueeze(0)
+        if model.node_feat_dim > 0 and "node_feats" in info
+        else None
+    )
+    n_logits, s_logits, i_logits, _, _ = model.forward_actor_step(obs_t, h_a, node_feats=nf_t)
     val0, _ = model.forward_critic_step(cs_t, h_c)
     probs = torch.softmax(model._mask_logits(n_logits, mask_t), dim=-1).squeeze(0).cpu().numpy()
     top3_idx = np.argsort(probs)[::-1][:3]
@@ -281,7 +286,14 @@ def run_scenario_probe(
         cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32, device=device).unsqueeze(0)
         mask_t = torch.as_tensor(info["action_mask"], dtype=torch.bool, device=device).unsqueeze(0)
         emask_t = torch.as_tensor(info["econ_mask"], dtype=torch.bool, device=device).unsqueeze(0)
-        act, _, _, h_a, h_c = model.act(obs_t, cs_t, mask_t, h_a, h_c, econ_mask=emask_t, deterministic=True)
+        nf_t = (
+            torch.as_tensor(info["node_feats"], dtype=torch.float32, device=device).unsqueeze(0)
+            if model.node_feat_dim > 0 and "node_feats" in info
+            else None
+        )
+        act, _, _, h_a, h_c = model.act(
+            obs_t, cs_t, mask_t, h_a, h_c, econ_mask=emask_t, deterministic=True, node_feats=nf_t
+        )
         act_np = act.squeeze(0).cpu().numpy()
         tgt_id = eng.graph.nodes[int(act_np[0])].id
         st_str = STANCES[int(act_np[1])]

@@ -168,8 +168,13 @@ def eval_base_rush_interception(
             cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32, device=device).unsqueeze(0)
             mask_t = torch.as_tensor(info["action_mask"], dtype=torch.bool, device=device).unsqueeze(0)
             emask_t = torch.as_tensor(info["econ_mask"], dtype=torch.bool, device=device).unsqueeze(0)
+            nf_t = (
+                torch.as_tensor(info["node_feats"], dtype=torch.float32, device=device).unsqueeze(0)
+                if model.node_feat_dim > 0 and "node_feats" in info
+                else None
+            )
             act, _, _, h_a, h_c = model.act(
-                obs_t, cs_t, mask_t, h_a, h_c, econ_mask=emask_t, deterministic=True
+                obs_t, cs_t, mask_t, h_a, h_c, econ_mask=emask_t, deterministic=True, node_feats=nf_t
             )
             obs, _, done, _, info = env.step(act.squeeze(0).cpu().numpy())
             d_base = math.hypot(rs.x - own_base.x, rs.y - own_base.y)
@@ -218,8 +223,13 @@ def eval_buyback_rationality(model: RecurrentMaskedActorCritic, device: torch.de
         info = env._build_info({}, obs)
         obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
         emask_t = torch.as_tensor(info["econ_mask"], dtype=torch.bool, device=device).unsqueeze(0)
+        nf_t = (
+            torch.as_tensor(info["node_feats"], dtype=torch.float32, device=device).unsqueeze(0)
+            if model.node_feat_dim > 0 and "node_feats" in info
+            else None
+        )
         h_a, _ = model.init_hidden(1, device)
-        _, _, _, e_logits, _ = model.forward_actor_step(obs_t, h_a)
+        _, _, _, e_logits, _ = model.forward_actor_step(obs_t, h_a, node_feats=nf_t)
         probs = torch.softmax(model._mask_logits(e_logits, emask_t), dim=-1).squeeze(0).cpu().numpy()
         return float(probs[1])
 

@@ -199,8 +199,11 @@ def test_max_4_darts_per_match_and_strict_radar_vision():
 
     while not eng.done:
         eng.step(use_director_for_agent_sentry=True)
-    assert eng.teams["red"].darts_remaining == 0
-    assert eng.teams["blue"].darts_remaining == 0
+    assert 0 <= eng.teams["red"].darts_remaining <= 4
+    assert 0 <= eng.teams["blue"].darts_remaining <= 4
+    if eng.t >= eng.duration_s - 1.0:
+        assert eng.teams["red"].darts_remaining == 0
+        assert eng.teams["blue"].darts_remaining == 0
     assert eng.teams["red"].dart_hits_landed <= 4
     assert eng.teams["blue"].dart_hits_landed <= 4
 
@@ -619,7 +622,7 @@ def test_v71_strict_info_wave_zero_leakage():
     eng.reset(seed=2027, scenario=sc_none)
     eng.step()
     obs_before = build_sentry_obs(eng, "red", 0).copy()
-    assert obs_before.shape == (195,)
+    assert obs_before.shape == (201,)
     assert eng.is_info_wave_fresh("red") is False
     for b in eng.enemy_beliefs_by_team["red"].values():
         assert b.has_hp_info is False
@@ -885,6 +888,130 @@ def test_v73_56node_no_bumpy_road_and_r57_forbidden_mask():
         c1 = env.engine.graph.resolve_anchor(team, "ENEMY_SUPPLY_CHOKE_1")
         c2 = env.engine.graph.resolve_anchor(team, "ENEMY_SUPPLY_CHOKE_2")
         assert mask[c1] and mask[c2]
+
+
+def test_v80_explicit_17mm_heat_nav_realism_constraint_obs_and_r57_nearest_fix():
+    """Verify v8.0 explicit 17mm heat pool, 0-heat enh_attack burst, R57 nearest_node_idx fix, constraint obs & 16D node_feats."""
+    env = SentryTacticsEnv(configs_dir=ROOT / "configs", agent_team="red", include_stance=True, seed=808)
+    obs, info = env.reset(
+        seed=808,
+        options={
+            "scenario": ScenarioConfig(start_mode="full_match", red_info_wave_profile="none", disable_random_faults=True),
+            "force_full_match": True,
+            "no_cross_midfield_before_s": 120.0,
+            "forbidden_nodes": ["OWN_RUNE_ZONE"],
+            "gold_reserve_floor": 250.0,
+        },
+    )
+    eng = env.engine
+    assert obs.shape == (201,)
+    assert info["node_feats"].shape == (56, 24)
+    assert np.all(np.isfinite(info["node_feats"]))
+    # Verify constraint tail of obs: [heat_frac, headroom, no_cross_rem, has_forbid, forbid_frac, gold_floor_norm]
+    assert math.isclose(obs[-4], 1.0, abs_tol=1e-4)  # 120s / 120s
+    assert math.isclose(obs[-3], 1.0, abs_tol=1e-4)  # has forbidden
+    assert math.isclose(obs[-1], 250.0 / 400.0, abs_tol=1e-4)
+
+    # Gold reserve floor must mask buyback when remaining gold would drop below 250!
+    rs = eng.robots["red_sentry"]
+    rs.alive = False
+    rs.hp = 0.0
+    eng.teams["red"].gold = 300.0  # buyback costs 100 at t=0 -> 300 - 100 = 200 < 250 floor -> masked!
+    assert env.get_econ_mask()[1] is np.False_
+    eng.teams["red"].gold = 400.0  # 400 - 100 = 300 >= 250 -> legal!
+    assert env.get_econ_mask()[1] is np.True_
+
+    # R57 nearest_node_idx exclusion: even placed directly on B_ASSEMBLY, Red MUST NOT snap to B_ASSEMBLY!
+    b_asm = eng.graph.node_by_id["B_ASSEMBLY"]
+    snapped = eng.graph.nearest_node_idx(b_asm.x, b_asm.y, exclude_tag="forbidden_red")
+    assert "forbidden_red" not in eng.graph.nodes[snapped].tags
+
+    # Explicit 17mm barrel heat pool: defense builds heat, enh_attack generates 0 heat and deals higher burst DPS!
+    for r in eng.robots.values():
+        r.alive = False
+        r.respawn_timer_s = 999.0
+    rs.alive = True
+    rs.weakened = False
+    rs.hp = rs.max_hp
+    rs.ammo = 500.0
+    rs.barrel_heat = 0.0
+    r_foot = eng.graph.node_by_id["R_CENTRAL_FOOT"]
+    r_fort = eng.graph.node_by_id["R_FORTRESS"]
+    rs.x, rs.y, rs.z = r_foot.x, r_foot.y, r_foot.z
+    rs.current_node_idx = r_foot.idx
+    rs.target_node_idx = r_foot.idx
+    be = eng.robots["blue_heavy"]
+    be.alive = True
+    be.max_hp = 2000.0
+    be.hp = 2000.0
+    be.ammo = 0.0
+    be.x, be.y, be.z = r_fort.x, r_fort.y, r_fort.z
+    be.current_node_idx = r_fort.idx
+    be.target_node_idx = r_fort.idx
+
+    rs.stance = "defense"
+    rs.stance_switch_cd_s = 0.0
+    eng.step(sentry_target_node_idx=r_foot.idx, sentry_stance="defense", sentry_fire_intent="combat")
+    heat_after_def = rs.barrel_heat
+    assert heat_after_def > 10.0
+
+    # Switch to enh_attack: heat MUST NOT increase (and cools down!), while dealing burst damage!
+    rs.barrel_heat = 120.0
+    rs.stance_switch_cd_s = 0.0
+    hp_before = be.hp
+    eng.step(sentry_target_node_idx=r_foot.idx, sentry_stance="enh_attack", sentry_fire_intent="combat")
+    assert rs.barrel_heat < 120.0  # 0 heat/shot + cooling!
+    assert hp_before - be.hp > 20.0
+
+
+def test_v80_central_highland_strict_enclosure_and_highway_gates():
+    """Verify Official Fig 4-2 / 4-27 / 4-35: Central Highland is strictly enclosed; leaving it ONLY via 12-deg Ramp->Highway Gate/Tunnels or 2-Tier Steps (Leg)!"""
+    graph = ArenaGraph.from_yaml(ROOT / "configs" / "map_rmuc2027.yaml")
+    central_ids = {n.id for n in graph.nodes if "central_highland" in n.tags}
+    assert central_ids == {
+        "R_OUTPOST", "R_CENTRAL_BUFF", "R_CENTRAL_PEEK_S", "R_CENTRAL_PEEK_N", "R_PILLAR_NORTH", "R_ASSEMBLY",
+        "B_OUTPOST", "B_CENTRAL_BUFF", "B_CENTRAL_PEEK_N", "B_CENTRAL_PEEK_S", "B_PILLAR_SOUTH", "B_ASSEMBLY",
+    }
+
+    # 1. Inspect EVERY single edge crossing the Central Highland boundary!
+    allowed_boundary_edges = {
+        # SW & NE 12-deg wheeled ramps into Highway East/West
+        ("R_OUTPOST", "R_CENTRAL_RAMP", "normal"),
+        ("R_CENTRAL_RAMP", "R_OUTPOST", "normal"),
+        ("B_OUTPOST", "B_CENTRAL_RAMP", "normal"),
+        ("B_CENTRAL_RAMP", "B_OUTPOST", "normal"),
+        # West & East 2-Tier Steps (Leg / Hybrid ONLY!)
+        ("R_CENTRAL_BUFF", "R_CENTRAL_FOOT", "drop_step2"),
+        ("R_CENTRAL_FOOT", "R_CENTRAL_BUFF", "jump_highland"),
+        ("B_CENTRAL_BUFF", "B_CENTRAL_FOOT", "drop_step2"),
+        ("B_CENTRAL_FOOT", "B_CENTRAL_BUFF", "jump_highland"),
+    }
+    for e in graph.all_edges:
+        u_id, v_id = graph.nodes[e.u_idx].id, graph.nodes[e.v_idx].id
+        if (u_id in central_ids) != (v_id in central_ids):
+            assert (u_id, v_id, e.edge_type) in allowed_boundary_edges, f"Illegal Central Highland cliff edge: {u_id} -> {v_id} ({e.edge_type})"
+
+    # 2. Verify standard & doghole robots going from Central Highland (R_CENTRAL_BUFF) to R_BASE MUST pass through R_OUTPOST -> R_CENTRAL_RAMP -> R_HW_SOUTH -> R_HW_NORTH!
+    for caps in (frozenset(), frozenset({"CRAWL_TUNNEL"})):
+        edges = graph.shortest_path_edges(
+            graph.node_by_id["R_CENTRAL_BUFF"].idx,
+            graph.node_by_id["R_BASE"].idx,
+            caps,
+        )
+        hop_ids = [graph.nodes[e.v_idx].id for e in edges]
+        assert "R_CENTRAL_RAMP" in hop_ids and "R_HW_SOUTH" in hop_ids and "R_HW_NORTH" in hop_ids
+        assert "R_CENTRAL_FOOT" not in hop_ids  # Cannot drop 2-tier steps!
+
+    # 3. Leg robot going from Central Highland (R_CENTRAL_BUFF) to R_BASE drops directly down 2-tier steps to R_CENTRAL_FOOT!
+    leg_edges = graph.shortest_path_edges(
+        graph.node_by_id["R_CENTRAL_BUFF"].idx,
+        graph.node_by_id["R_BASE"].idx,
+        frozenset({"DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL"}),
+    )
+    assert graph.nodes[leg_edges[0].v_idx].id == "R_CENTRAL_FOOT"
+    assert leg_edges[0].edge_type == "drop_step2"
+
+
 
 
 

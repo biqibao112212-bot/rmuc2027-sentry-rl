@@ -248,7 +248,19 @@ class ArenaGraph:
                 return False
         return True
 
-    def nearest_node_idx(self, x: float, y: float) -> int:
+    def nearest_node_idx(self, x: float, y: float, exclude_tag: Optional[str] = None) -> int:
+        best_i = -1
+        best_d = math.inf
+        for n in self.nodes:
+            if exclude_tag is not None and exclude_tag in n.tags:
+                continue
+            d = (n.x - x) ** 2 + (n.y - y) ** 2
+            if d < best_d:
+                best_d = d
+                best_i = n.idx
+        if best_i >= 0:
+            return best_i
+        # Fallback only if every node carries exclude_tag
         best_i = 0
         best_d = math.inf
         for n in self.nodes:

@@ -1,0 +1,880 @@
+{
+  "version": "v8.0",
+  "preset": "v8_0_rmuc2027_pointer_heat",
+  "recommended_checkpoint": "best.pt",
+  "global_step": 4761600,
+  "onnx_file": "sentry_actor_v8_0_rmuc2027_pointer_heat.onnx",
+  "opset": 17,
+  "arch": {
+    "obs_dim": 201,
+    "critic_dim": 272,
+    "num_nodes": 56,
+    "num_stances": 6,
+    "num_intents": 3,
+    "num_econ": 3,
+    "hidden_dim": 192,
+    "include_stance": true,
+    "node_feat_dim": 24
+  },
+  "onnx_inputs": {
+    "obs": {
+      "shape": [
+        1,
+        201
+      ],
+      "dtype": "float32",
+      "desc": "201D 100% legal RMUC 2027 POMDP observation (see build_sentry_obs in src/sentry_sim/gym_env.py)"
+    },
+    "action_mask": {
+      "shape": [
+        1,
+        56
+      ],
+      "dtype": "float32",
+      "desc": "1.0 for legal target nodes, 0.0 for masked nodes (R57 forbidden zones, Weakened cure filter, chassis limits, pre-match constraints)"
+    },
+    "econ_mask": {
+      "shape": [
+        1,
+        3
+      ],
+      "dtype": "float32",
+      "desc": "1.0 for legal econ commands, 0.0 for illegal"
+    },
+    "h_in": {
+      "shape": [
+        1,
+        1,
+        192
+      ],
+      "dtype": "float32",
+      "desc": "GRU recurrent hidden state (zero-initialized at match start)"
+    },
+    "node_feats": {
+      "shape": [
+        1,
+        56,
+        24
+      ],
+      "dtype": "float32",
+      "desc": "24D ego-mirrored per-node semantic & live tactical features (see build_sentry_node_feats in src/sentry_sim/gym_env.py)"
+    }
+  },
+  "onnx_outputs": {
+    "node_logits": {
+      "shape": [
+        1,
+        56
+      ],
+      "dtype": "float32",
+      "desc": "Masked target node logits (argmax -> node index 0..55)"
+    },
+    "stance_logits": {
+      "shape": [
+        1,
+        6
+      ],
+      "dtype": "float32",
+      "desc": "Stance logits (0..5)"
+    },
+    "intent_logits": {
+      "shape": [
+        1,
+        3
+      ],
+      "dtype": "float32",
+      "desc": "Fire intent logits (0..2)"
+    },
+    "econ_logits": {
+      "shape": [
+        1,
+        3
+      ],
+      "dtype": "float32",
+      "desc": "Masked economy command logits (0..2)"
+    },
+    "h_out": {
+      "shape": [
+        1,
+        1,
+        192
+      ],
+      "dtype": "float32",
+      "desc": "Next-step GRU hidden state (feed back into h_in at 1Hz)"
+    }
+  },
+  "action_enums": {
+    "stances": [
+      "mobile",
+      "attack",
+      "defense",
+      "enh_mobile",
+      "enh_attack",
+      "enh_defense"
+    ],
+    "fire_intents": [
+      "combat",
+      "siege",
+      "interact"
+    ],
+    "econ_cmds": [
+      "hold_gold",
+      "buyback",
+      "remote_heal"
+    ]
+  },
+  "nodes": [
+    {
+      "idx": 0,
+      "id": "R_SUPPLY",
+      "team": "red",
+      "x": 1.8,
+      "y": 1.35,
+      "z": 0.0,
+      "tags": [
+        "spawn",
+        "supply",
+        "forbidden_blue",
+        "resource_station",
+        "workbench"
+      ]
+    },
+    {
+      "idx": 1,
+      "id": "R_BASE",
+      "team": "red",
+      "x": 2.41,
+      "y": 7.5,
+      "z": 0.0,
+      "tags": [
+        "base_territory_red",
+        "spawn",
+        "base_buff_red",
+        "base"
+      ]
+    },
+    {
+      "idx": 2,
+      "id": "R_VANTAGE",
+      "team": "red",
+      "x": 1.45,
+      "y": 11.8,
+      "z": 0.8,
+      "tags": [
+        "vantage",
+        "vantage_red",
+        "highland",
+        "cover"
+      ]
+    },
+    {
+      "idx": 3,
+      "id": "R_TRAPEZOID",
+      "team": "red",
+      "x": 5.8,
+      "y": 12.6,
+      "z": 0.2,
+      "tags": [
+        "trapezoid",
+        "highland",
+        "cover"
+      ]
+    },
+    {
+      "idx": 4,
+      "id": "R_TRAPEZOID_EXIT",
+      "team": "red",
+      "x": 12.9,
+      "y": 14.35,
+      "z": 0.2,
+      "tags": [
+        "tunnel_exit",
+        "trapezoid_bridge",
+        "highland"
+      ]
+    },
+    {
+      "idx": 5,
+      "id": "R_FORTRESS",
+      "team": "red",
+      "x": 6.57,
+      "y": 7.5,
+      "z": 0.2,
+      "tags": [
+        "base_territory_red",
+        "fortress_red",
+        "fortress"
+      ]
+    },
+    {
+      "idx": 6,
+      "id": "R_HW_SOUTH",
+      "team": "red",
+      "x": 9.55,
+      "y": 1.65,
+      "z": 0.2,
+      "tags": [
+        "tunnel_entry",
+        "highway_south",
+        "highway"
+      ]
+    },
+    {
+      "idx": 7,
+      "id": "R_HW_NORTH",
+      "team": "red",
+      "x": 9.55,
+      "y": 3.05,
+      "z": 0.0,
+      "tags": [
+        "tunnel_exit",
+        "staging",
+        "highway_north",
+        "highway"
+      ]
+    },
+    {
+      "idx": 8,
+      "id": "R_CENTRAL_FOOT",
+      "team": "red",
+      "x": 9.1,
+      "y": 7.5,
+      "z": 0.0,
+      "tags": [
+        "staging",
+        "jump_pad",
+        "highland_foot"
+      ]
+    },
+    {
+      "idx": 9,
+      "id": "R_RUNE_ZONE",
+      "team": "red",
+      "x": 9.6,
+      "y": 10.7,
+      "z": 0.0,
+      "tags": [
+        "flank",
+        "rune_activation"
+      ]
+    },
+    {
+      "idx": 10,
+      "id": "R_NEAR_EXIT",
+      "team": "red",
+      "x": 12.2,
+      "y": 13.25,
+      "z": 0.0,
+      "tags": [
+        "tunnel_exit",
+        "flank"
+      ]
+    },
+    {
+      "idx": 11,
+      "id": "R_OUTPOST",
+      "team": "red",
+      "x": 11.15,
+      "y": 4.1,
+      "z": 0.35,
+      "tags": [
+        "highland",
+        "outpost_buff_red",
+        "central_highland",
+        "outpost"
+      ]
+    },
+    {
+      "idx": 12,
+      "id": "R_TUNNEL_SOUTH",
+      "team": "red",
+      "x": 12.9,
+      "y": 0.65,
+      "z": 0.2,
+      "tags": [
+        "tunnel_entry",
+        "highway_south",
+        "flank",
+        "highway"
+      ]
+    },
+    {
+      "idx": 13,
+      "id": "R_CENTRAL_RAMP",
+      "team": "red",
+      "x": 12.15,
+      "y": 2.35,
+      "z": 0.2,
+      "tags": [
+        "central_ramp",
+        "staging",
+        "highway_south",
+        "slope"
+      ]
+    },
+    {
+      "idx": 14,
+      "id": "R_CENTRAL_BUFF",
+      "team": "red",
+      "x": 11.48,
+      "y": 7.5,
+      "z": 0.4,
+      "tags": [
+        "highland",
+        "central_buff_red",
+        "central_highland"
+      ]
+    },
+    {
+      "idx": 15,
+      "id": "R_ASSEMBLY",
+      "team": "red",
+      "x": 13.15,
+      "y": 8.35,
+      "z": 0.35,
+      "tags": [
+        "forbidden_blue",
+        "tech_core",
+        "central_highland",
+        "assembly"
+      ]
+    },
+    {
+      "idx": 16,
+      "id": "R_SUPPLY_CHOKE_E",
+      "team": "red",
+      "x": 4.5,
+      "y": 4.3,
+      "z": 0.0,
+      "tags": [
+        "choke",
+        "spawn_camp",
+        "cover"
+      ]
+    },
+    {
+      "idx": 17,
+      "id": "R_SUPPLY_CHOKE_N",
+      "team": "red",
+      "x": 2.4,
+      "y": 4.4,
+      "z": 0.0,
+      "tags": [
+        "choke",
+        "spawn_camp",
+        "cover"
+      ]
+    },
+    {
+      "idx": 18,
+      "id": "R_OUTPOST_COVER_W",
+      "team": "red",
+      "x": 8.65,
+      "y": 4.7,
+      "z": 0.0,
+      "tags": [
+        "outpost_siege",
+        "cover",
+        "duel"
+      ]
+    },
+    {
+      "idx": 19,
+      "id": "R_OUTPOST_SNIPE_E",
+      "team": "red",
+      "x": 13.4,
+      "y": 1.75,
+      "z": 0.2,
+      "tags": [
+        "outpost_siege",
+        "tunnel_entry",
+        "highway_south",
+        "flank",
+        "duel"
+      ]
+    },
+    {
+      "idx": 20,
+      "id": "R_PILLAR_NORTH",
+      "team": "red",
+      "x": 13.85,
+      "y": 9.05,
+      "z": 0.35,
+      "tags": [
+        "highland",
+        "cover",
+        "pillar_peek",
+        "central_highland",
+        "duel"
+      ]
+    },
+    {
+      "idx": 21,
+      "id": "R_CENTRAL_PEEK_N",
+      "team": "red",
+      "x": 11.95,
+      "y": 9.65,
+      "z": 0.35,
+      "tags": [
+        "highland",
+        "central_highland",
+        "duel"
+      ]
+    },
+    {
+      "idx": 22,
+      "id": "R_CENTRAL_PEEK_S",
+      "team": "red",
+      "x": 12.25,
+      "y": 5.15,
+      "z": 0.35,
+      "tags": [
+        "highland",
+        "central_highland",
+        "duel"
+      ]
+    },
+    {
+      "idx": 23,
+      "id": "R_FORTRESS_COVER_N",
+      "team": "red",
+      "x": 6.35,
+      "y": 10.1,
+      "z": 0.0,
+      "tags": [
+        "cover",
+        "fortress_flank",
+        "duel"
+      ]
+    },
+    {
+      "idx": 24,
+      "id": "R_FORTRESS_COVER_S",
+      "team": "red",
+      "x": 6.8,
+      "y": 5.15,
+      "z": 0.0,
+      "tags": [
+        "cover",
+        "fortress_flank",
+        "duel"
+      ]
+    },
+    {
+      "idx": 25,
+      "id": "R_BASE_FLANK_N",
+      "team": "red",
+      "x": 3.65,
+      "y": 10.35,
+      "z": 0.0,
+      "tags": [
+        "cover",
+        "base_flank",
+        "duel"
+      ]
+    },
+    {
+      "idx": 26,
+      "id": "R_TUNNEL_AMBUSH",
+      "team": "red",
+      "x": 9.95,
+      "y": 13.75,
+      "z": 0.2,
+      "tags": [
+        "flank",
+        "ambush",
+        "highland",
+        "cover"
+      ]
+    },
+    {
+      "idx": 27,
+      "id": "R_REAR_OOC_COVER",
+      "team": "red",
+      "x": 5.2,
+      "y": 5.2,
+      "z": 0.0,
+      "tags": [
+        "ooc_cover",
+        "relay",
+        "cover"
+      ]
+    },
+    {
+      "idx": 28,
+      "id": "B_SUPPLY",
+      "team": "blue",
+      "x": 26.2,
+      "y": 13.65,
+      "z": 0.0,
+      "tags": [
+        "spawn",
+        "supply",
+        "forbidden_red",
+        "resource_station",
+        "workbench"
+      ]
+    },
+    {
+      "idx": 29,
+      "id": "B_BASE",
+      "team": "blue",
+      "x": 25.59,
+      "y": 7.5,
+      "z": 0.0,
+      "tags": [
+        "base_buff_blue",
+        "spawn",
+        "base_territory_blue",
+        "base"
+      ]
+    },
+    {
+      "idx": 30,
+      "id": "B_VANTAGE",
+      "team": "blue",
+      "x": 26.55,
+      "y": 3.2,
+      "z": 0.8,
+      "tags": [
+        "vantage",
+        "vantage_blue",
+        "highland",
+        "cover"
+      ]
+    },
+    {
+      "idx": 31,
+      "id": "B_TRAPEZOID",
+      "team": "blue",
+      "x": 22.2,
+      "y": 2.4,
+      "z": 0.2,
+      "tags": [
+        "trapezoid",
+        "highland",
+        "cover"
+      ]
+    },
+    {
+      "idx": 32,
+      "id": "B_TRAPEZOID_EXIT",
+      "team": "blue",
+      "x": 15.1,
+      "y": 0.65,
+      "z": 0.2,
+      "tags": [
+        "tunnel_exit",
+        "trapezoid_bridge",
+        "highland"
+      ]
+    },
+    {
+      "idx": 33,
+      "id": "B_FORTRESS",
+      "team": "blue",
+      "x": 21.43,
+      "y": 7.5,
+      "z": 0.2,
+      "tags": [
+        "base_territory_blue",
+        "fortress_blue",
+        "fortress"
+      ]
+    },
+    {
+      "idx": 34,
+      "id": "B_HW_NORTH",
+      "team": "blue",
+      "x": 18.45,
+      "y": 13.35,
+      "z": 0.2,
+      "tags": [
+        "tunnel_entry",
+        "highway_south",
+        "highway"
+      ]
+    },
+    {
+      "idx": 35,
+      "id": "B_HW_SOUTH",
+      "team": "blue",
+      "x": 18.45,
+      "y": 11.95,
+      "z": 0.0,
+      "tags": [
+        "tunnel_exit",
+        "staging",
+        "highway_north",
+        "highway"
+      ]
+    },
+    {
+      "idx": 36,
+      "id": "B_CENTRAL_FOOT",
+      "team": "blue",
+      "x": 18.9,
+      "y": 7.5,
+      "z": 0.0,
+      "tags": [
+        "staging",
+        "jump_pad",
+        "highland_foot"
+      ]
+    },
+    {
+      "idx": 37,
+      "id": "B_RUNE_ZONE",
+      "team": "blue",
+      "x": 18.4,
+      "y": 4.3,
+      "z": 0.0,
+      "tags": [
+        "flank",
+        "rune_activation"
+      ]
+    },
+    {
+      "idx": 38,
+      "id": "B_NEAR_EXIT",
+      "team": "blue",
+      "x": 15.8,
+      "y": 1.75,
+      "z": 0.0,
+      "tags": [
+        "tunnel_exit",
+        "flank"
+      ]
+    },
+    {
+      "idx": 39,
+      "id": "B_OUTPOST",
+      "team": "blue",
+      "x": 16.85,
+      "y": 10.9,
+      "z": 0.35,
+      "tags": [
+        "highland",
+        "outpost_buff_blue",
+        "central_highland",
+        "outpost"
+      ]
+    },
+    {
+      "idx": 40,
+      "id": "B_TUNNEL_NORTH",
+      "team": "blue",
+      "x": 15.1,
+      "y": 14.35,
+      "z": 0.2,
+      "tags": [
+        "tunnel_entry",
+        "highway_south",
+        "flank",
+        "highway"
+      ]
+    },
+    {
+      "idx": 41,
+      "id": "B_CENTRAL_RAMP",
+      "team": "blue",
+      "x": 15.85,
+      "y": 12.65,
+      "z": 0.2,
+      "tags": [
+        "central_ramp",
+        "staging",
+        "highway_south",
+        "slope"
+      ]
+    },
+    {
+      "idx": 42,
+      "id": "B_CENTRAL_BUFF",
+      "team": "blue",
+      "x": 16.52,
+      "y": 7.5,
+      "z": 0.4,
+      "tags": [
+        "highland",
+        "central_highland",
+        "central_buff_blue"
+      ]
+    },
+    {
+      "idx": 43,
+      "id": "B_ASSEMBLY",
+      "team": "blue",
+      "x": 14.85,
+      "y": 6.65,
+      "z": 0.35,
+      "tags": [
+        "forbidden_red",
+        "tech_core",
+        "central_highland",
+        "assembly"
+      ]
+    },
+    {
+      "idx": 44,
+      "id": "B_SUPPLY_CHOKE_W",
+      "team": "blue",
+      "x": 23.5,
+      "y": 10.7,
+      "z": 0.0,
+      "tags": [
+        "choke",
+        "spawn_camp",
+        "cover"
+      ]
+    },
+    {
+      "idx": 45,
+      "id": "B_SUPPLY_CHOKE_S",
+      "team": "blue",
+      "x": 25.6,
+      "y": 10.6,
+      "z": 0.0,
+      "tags": [
+        "choke",
+        "spawn_camp",
+        "cover"
+      ]
+    },
+    {
+      "idx": 46,
+      "id": "B_OUTPOST_COVER_E",
+      "team": "blue",
+      "x": 19.35,
+      "y": 10.3,
+      "z": 0.0,
+      "tags": [
+        "outpost_siege",
+        "cover",
+        "duel"
+      ]
+    },
+    {
+      "idx": 47,
+      "id": "B_OUTPOST_SNIPE_W",
+      "team": "blue",
+      "x": 14.6,
+      "y": 13.25,
+      "z": 0.2,
+      "tags": [
+        "outpost_siege",
+        "tunnel_entry",
+        "highway_south",
+        "flank",
+        "duel"
+      ]
+    },
+    {
+      "idx": 48,
+      "id": "B_PILLAR_SOUTH",
+      "team": "blue",
+      "x": 14.15,
+      "y": 5.95,
+      "z": 0.35,
+      "tags": [
+        "highland",
+        "cover",
+        "pillar_peek",
+        "central_highland",
+        "duel"
+      ]
+    },
+    {
+      "idx": 49,
+      "id": "B_CENTRAL_PEEK_S",
+      "team": "blue",
+      "x": 16.05,
+      "y": 5.35,
+      "z": 0.35,
+      "tags": [
+        "highland",
+        "central_highland",
+        "duel"
+      ]
+    },
+    {
+      "idx": 50,
+      "id": "B_CENTRAL_PEEK_N",
+      "team": "blue",
+      "x": 15.75,
+      "y": 9.85,
+      "z": 0.35,
+      "tags": [
+        "highland",
+        "central_highland",
+        "duel"
+      ]
+    },
+    {
+      "idx": 51,
+      "id": "B_FORTRESS_COVER_S",
+      "team": "blue",
+      "x": 21.65,
+      "y": 4.9,
+      "z": 0.0,
+      "tags": [
+        "cover",
+        "fortress_flank",
+        "duel"
+      ]
+    },
+    {
+      "idx": 52,
+      "id": "B_FORTRESS_COVER_N",
+      "team": "blue",
+      "x": 21.2,
+      "y": 9.85,
+      "z": 0.0,
+      "tags": [
+        "cover",
+        "fortress_flank",
+        "duel"
+      ]
+    },
+    {
+      "idx": 53,
+      "id": "B_BASE_FLANK_S",
+      "team": "blue",
+      "x": 24.35,
+      "y": 4.65,
+      "z": 0.0,
+      "tags": [
+        "cover",
+        "base_flank",
+        "duel"
+      ]
+    },
+    {
+      "idx": 54,
+      "id": "B_TUNNEL_AMBUSH",
+      "team": "blue",
+      "x": 18.05,
+      "y": 1.25,
+      "z": 0.2,
+      "tags": [
+        "flank",
+        "ambush",
+        "highland",
+        "cover"
+      ]
+    },
+    {
+      "idx": 55,
+      "id": "B_REAR_OOC_COVER",
+      "team": "blue",
+      "x": 22.8,
+      "y": 9.8,
+      "z": 0.0,
+      "tags": [
+        "ooc_cover",
+        "relay",
+        "cover"
+      ]
+    }
+  ]
+}

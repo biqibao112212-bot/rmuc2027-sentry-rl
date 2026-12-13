@@ -111,7 +111,14 @@ class RMUC2027Engine:
         dr = self.rules["domain_randomization"]
         mid_prob = 0.0 if force_full_match else float(dr.get("midgame_snapshot_prob", 0.45))
         start_mode = "midgame_snapshot" if self.rng.random() < mid_prob else "full_match"
-        start_t = float(self.rng.uniform(55.0, 345.0)) if start_mode == "midgame_snapshot" else 0.0
+        if start_mode == "midgame_snapshot":
+            # v8.0 Endgame Clutch Curriculum: ~35% of midgame snapshots (~16% of all episodes) start in final 55-105s!
+            if self.rng.random() < 0.35:
+                start_t = float(self.rng.uniform(315.0, 365.0))
+            else:
+                start_t = float(self.rng.uniform(55.0, 315.0))
+        else:
+            start_t = 0.0
 
         return ScenarioConfig(
             red_infantry_configs=(str(self.rng.choice(inf_cfgs)), str(self.rng.choice(inf_cfgs))),
@@ -143,6 +150,10 @@ class RMUC2027Engine:
         self.done = False
         self.winner = None
         self.win_reason = ""
+        # v8.0 Sim-to-Real Domain Randomization: per-episode U-turn/replan braking lag [0.08, 0.25]s (0 when disable_random_faults)
+        self.nav_lag_s: float = (
+            0.0 if self.scenario.disable_random_faults else float(self.rng.uniform(0.08, 0.25))
+        )
         self.record_replay = record_replay
         self.replay_frames = []
         self.step_events = []
@@ -526,7 +537,12 @@ class RMUC2027Engine:
 
         for team in ("red", "blue"):
             ts = self.teams[team]
-            ts.control_degree = float(max(0.0, elapsed * self.rng.uniform(0.05, 0.65)))
+            # Tight endgame parity for clutch curriculum (t >= 315s -> narrow control gap [-65, +65])
+            if elapsed >= 315.0 and team == "blue":
+                red_ctrl = self.teams["red"].control_degree
+                ts.control_degree = float(max(0.0, red_ctrl + self.rng.uniform(-65.0, 65.0)))
+            else:
+                ts.control_degree = float(max(0.0, elapsed * self.rng.uniform(0.05, 0.65)))
             if self.rng.random() < min(0.75, prog * 0.9):
                 ts.outpost_alive = False
                 ts.outpost_hp = 0.0
@@ -581,11 +597,13 @@ class RMUC2027Engine:
                 r.enh_attack_used_s = float(self.rng.uniform(0.0, min(15.0, elapsed * 0.05)))
                 r.enh_defense_used_s = float(self.rng.uniform(0.0, min(15.0, elapsed * 0.05)))
 
-            # Only place robot on nodes reachable by its chassis capabilities (e.g. skip 3-step Vantage for non-leg!)
+            # Only place robot on nodes reachable by its chassis capabilities AND outside R57 forbidden zones!
             base_idx = self.graph.resolve_anchor(r.team, "OWN_BASE")
+            forbid_tag = f"forbidden_{r.team}"
             reachable = [
                 n.idx for n in self.graph.nodes
-                if n.idx == base_idx or math.isfinite(self.graph.shortest_cost(base_idx, n.idx, r.capabilities))
+                if (forbid_tag not in n.tags)
+                and (n.idx == base_idx or math.isfinite(self.graph.shortest_cost(base_idx, n.idx, r.capabilities)))
             ]
             dead_p = 0.25 if r.robot_id == f"{self.agent_team}_sentry" else 0.18
             if self.rng.random() < dead_p:
@@ -921,7 +939,8 @@ class RMUC2027Engine:
         r.edge_u_idx = None
         r.edge_v_idx = None
         r.is_moving = False
-        nearest_idx = self.graph.nearest_node_idx(r.x, r.y)
+        r.barrel_heat = 0.0
+        nearest_idx = self.graph.nearest_node_idx(r.x, r.y, exclude_tag=f"forbidden_{r.team}")
         r.current_node_idx = nearest_idx
         r.target_node_idx = nearest_idx
 
@@ -1470,7 +1489,8 @@ class RMUC2027Engine:
                     # Official RMUC: revive IN PLACE at 10% HP in Weakened state (30s invuln, cure at OWN_SUPPLY)
                     r.hp = r.max_hp * float(sr.get("respawn_hp_frac", 0.10))
                     r.weakened = True
-                    nearest_idx = self.graph.nearest_node_idx(r.x, r.y)
+                    r.barrel_heat = 0.0
+                    nearest_idx = self.graph.nearest_node_idx(r.x, r.y, exclude_tag=f"forbidden_{r.team}")
                     r.current_node_idx = nearest_idx
                     r.target_node_idx = nearest_idx
                 else:
@@ -1482,6 +1502,27 @@ class RMUC2027Engine:
                     r.target_node_idx = spawn_idx
                     r.x, r.y, r.z = node.x, node.y, node.z
             return
+
+        # Official RMUC 2027 Table 5-28: explicit 17mm barrel heat cooling for Sentry (base 30 heat/s)
+        if r.robot_class == "sentry" and r.barrel_heat > 0.0:
+            tb_c = self.rules["terrain_buffs"]
+            st_cfg_c = self.rules["structures"]
+            zone_c = 1.0
+            if r.tunnel_cooling_timer_s > 0.0:
+                zone_c = max(zone_c, float(tb_c.get("tunnel_cooling_mult", 1.50)))
+            if ts.rune_buff_timer_s > 0.0 and ts.rune_cooling_mult > 1.0:
+                zone_c = max(zone_c, ts.rune_cooling_mult)
+            if self.is_at_own_active_fortress(r):
+                delta_c = max(0.0, ts.base_max_hp - ts.base_min_hp)
+                w_c = min(
+                    float(st_cfg_c.get("fortress_cooling_max_w", 75.0)),
+                    math.floor(delta_c / max(1.0, float(st_cfg_c.get("fortress_cooling_div", 80.0)))),
+                )
+                zone_c = max(zone_c, 1.0 + (w_c / 30.0) * 0.45)
+            _, s_dps_c, _, _, cool_pen_c = self._sentry_stance_stats(r)
+            cool_mult = (zone_c * s_dps_c) if cool_pen_c else max(zone_c, s_dps_c)
+            # Base cooling 30 heat/s * official stance & zone cooling multiplier
+            r.barrel_heat = max(0.0, r.barrel_heat - 30.0 * cool_mult * dt)
 
         # Official RMUC 2027 Table 5-28 cumulative stance & 15s enhanced-stance budget tracking
         if not r.weakened and r.robot_class == "sentry":
@@ -1530,6 +1571,10 @@ class RMUC2027Engine:
             eff_speed *= 1.0 + float(self.rules["terrain_buffs"]["crossing_speed_bonus"])
 
         own_assembly_idx = self.graph.resolve_anchor(r.team, "OWN_ASSEMBLY")
+        # v8.0 Sim-to-Real Nav Replanning Lag: brief braking overhead [0.08, 0.25]s on target switch (added to edge travel time, never dead-freezing!)
+        switched_cmd = (r.last_cmd_target_idx >= 0) and (r.target_node_idx != r.last_cmd_target_idx)
+        r.last_cmd_target_idx = r.target_node_idx
+
         if True:
             if r.edge_v_idx is None:
                 if r.current_node_idx != r.target_node_idx:
@@ -1548,16 +1593,37 @@ class RMUC2027Engine:
                         if r.robot_class == "sentry" and not r.weakened and (v_n.z > u_n.z + 0.15):
                             st_cfg = self.rules["sentry_stances"].get(r.stance, self.rules["sentry_stances"]["mobile"])
                             uphill_factor = float(st_cfg.get("uphill_mult", 1.0))
+                        replan_pen = self.nav_lag_s if switched_cmd else 0.0
                         r.edge_travel_time_s = max(
                             0.2,
-                            edge.distance_m / max(0.3, eff_speed * edge.speed_factor * uphill_factor) + edge.penalty_s,
+                            edge.distance_m / max(0.3, eff_speed * edge.speed_factor * uphill_factor)
+                            + edge.penalty_s
+                            + replan_pen,
                         )
                         r.is_moving = True
                         r.rune_attempt_progress_s = 0.0
             if r.edge_v_idx is not None:
-                r.edge_progress += dt / max(0.15, r.edge_travel_time_s)
                 u_node = self.graph.nodes[r.edge_u_idx]
                 v_node = self.graph.nodes[r.edge_v_idx]
+                # v8.0 Narrow-Choke & Tunnel Body-Blocking Congestion (realistic physical bottleneck!)
+                choke_mult = 1.0
+                if (
+                    r.edge_type in ("tunnel", "vault_tunnel")
+                    or "choke" in v_node.tags
+                    or "tunnel_entry" in u_node.tags
+                ):
+                    crowd = sum(
+                        1
+                        for other in self.robots.values()
+                        if other.robot_id != r.robot_id
+                        and other.alive
+                        and math.hypot(other.x - r.x, other.y - r.y) < 1.65
+                    )
+                    if crowd == 1:
+                        choke_mult = 0.70
+                    elif crowd >= 2:
+                        choke_mult = 0.50
+                r.edge_progress += (dt * choke_mult) / max(0.15, r.edge_travel_time_s)
                 if r.edge_progress >= 1.0:
                     r.current_node_idx = r.edge_v_idx
                     r.x, r.y, r.z = v_node.x, v_node.y, v_node.z
@@ -1999,12 +2065,34 @@ class RMUC2027Engine:
                     cooling_mult = zone_cooling * s_dps
                 else:
                     cooling_mult = max(zone_cooling, s_dps)
+                # v8.0 Official Table 5-28 Explicit 17mm Barrel Heat Pool (260 limit, 10 heat/shot):
+                # - enh_attack: ZERO heat/shot + 1.80x burst fire rate (true 15s infinite burst!)
+                # - attack: high sustained fire scaled by cooling_mult (3x->2x cooling keeps barrel cool)
+                # - mobile/defense: 1/3 cooling penalty; cold barrel allows brief +15% burst then throttles to 1/3!
+                if r.stance == "enh_attack":
+                    eff_fire_mult = max(cooling_mult, 1.80)
+                    # Zero heat added in Enhanced Attack!
+                else:
+                    headroom = max(0.0, 1.0 - r.barrel_heat / max(1.0, r.barrel_heat_limit))
+                    # Demand scales with stance cooling authority + brief cold-barrel burst margin
+                    burst_demand = cooling_mult * (1.0 + 0.18 * headroom)
+                    want_rds = r.ammo_per_s * burst_demand * dt
+                    avail_heat = max(0.0, r.barrel_heat_limit - r.barrel_heat)
+                    # Heat per shot reflects realistic burst heat load (18 heat/effective-rd under penalty stances)
+                    heat_per_rd = 18.0 if cool_pen else 10.0
+                    steady_rds = (30.0 * cooling_mult * dt) / heat_per_rd
+                    allowed_rds = max(steady_rds, min(want_rds, avail_heat / heat_per_rd))
+                    heat_throttle = min(1.0, allowed_rds / max(1e-4, want_rds))
+                    r.barrel_heat = min(r.barrel_heat_limit, r.barrel_heat + allowed_rds * heat_per_rd)
+                    eff_fire_mult = burst_demand * heat_throttle
+                atk_mult *= eff_fire_mult
+                ammo_cost = r.ammo_per_s * eff_fire_mult * dt
             else:
                 cooling_mult = zone_cooling
-            atk_mult *= cooling_mult
+                atk_mult *= cooling_mult
+                ammo_cost = r.ammo_per_s * dt
 
             range_factor = 1.0 if dist <= 4.5 else max(0.55, 1.0 - 0.45 * (dist - 4.5) / max(1.0, r.attack_range_m - 4.5))
-            ammo_cost = r.ammo_per_s * dt
             # Official Sec 5.6.4.9: occupying own active fortress consumes reserve ammo pool N BEFORE own hopper!
             # 17mm = 1 reserve/rd; 42mm = 10 reserve/rd.
             if self.is_at_own_active_fortress(r):

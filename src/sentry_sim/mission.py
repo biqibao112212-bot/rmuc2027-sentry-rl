@@ -90,10 +90,22 @@ class MissionQueueController:
         cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32, device=self.device).unsqueeze(0)
         mask_t = torch.as_tensor(info["action_mask"], dtype=torch.bool, device=self.device).unsqueeze(0)
         emask_t = torch.as_tensor(info["econ_mask"], dtype=torch.bool, device=self.device).unsqueeze(0)
+        nf_t = (
+            torch.as_tensor(info["node_feats"], dtype=torch.float32, device=self.device).unsqueeze(0)
+            if self.model.node_feat_dim > 0 and "node_feats" in info
+            else None
+        )
 
         # Warm up GRU every single second even while scripted mission steps execute!
         rl_act, _, _, self.h_a, self.h_c = self.model.act(
-            obs_t, cs_t, mask_t, self.h_a, self.h_c, econ_mask=emask_t, deterministic=deterministic
+            obs_t,
+            cs_t,
+            mask_t,
+            self.h_a,
+            self.h_c,
+            econ_mask=emask_t,
+            deterministic=deterministic,
+            node_feats=nf_t,
         )
         rl_act_np = rl_act.squeeze(0).cpu().numpy()
 

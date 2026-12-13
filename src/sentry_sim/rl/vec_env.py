@@ -94,7 +94,7 @@ def _worker_loop(
                 obs, info = env.reset(seed=data)
                 ep_ret = 0.0
                 ep_len = 0
-                remote.send((obs, info["critic_state"], info["action_mask"], info["econ_mask"]))
+                remote.send((obs, info["critic_state"], info["action_mask"], info["econ_mask"], info["node_feats"]))
             elif cmd == "step":
                 obs, reward, done, trunc, info = env.step(data)
                 ep_ret += float(reward)
@@ -124,6 +124,7 @@ def _worker_loop(
                         info["critic_state"],
                         info["action_mask"],
                         info["econ_mask"],
+                        info["node_feats"],
                         float(reward),
                         bool(done or trunc),
                         ep_summary,
@@ -174,6 +175,7 @@ class SubprocSentryVecEnv:
         self.obs_dim = probe.obs_dim
         self.critic_dim = probe.critic_dim
         self.num_nodes = probe.num_nodes
+        self.node_feat_dim = probe.node_feat_dim
         self.num_stances = probe.num_stances
         self.num_intents = probe.num_intents
         self.num_econ = probe.num_econ
@@ -193,7 +195,7 @@ class SubprocSentryVecEnv:
 
     def reset(
         self, base_seed: Optional[int] = None
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         for i, r in enumerate(self.remotes):
             s = None if base_seed is None else base_seed + i * 97
             r.send(("reset", s))
@@ -202,11 +204,12 @@ class SubprocSentryVecEnv:
         c_state = np.stack([x[1] for x in results], axis=0)
         mask = np.stack([x[2] for x in results], axis=0)
         emask = np.stack([x[3] for x in results], axis=0)
-        return obs, c_state, mask, emask
+        nfeats = np.stack([x[4] for x in results], axis=0)
+        return obs, c_state, mask, emask, nfeats
 
     def step(
         self, actions: np.ndarray
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[dict]]:
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[dict]]:
         for r, act in zip(self.remotes, actions):
             r.send(("step", act))
         results = [r.recv() for r in self.remotes]
@@ -214,10 +217,11 @@ class SubprocSentryVecEnv:
         c_state = np.stack([x[1] for x in results], axis=0)
         mask = np.stack([x[2] for x in results], axis=0)
         emask = np.stack([x[3] for x in results], axis=0)
-        rew = np.asarray([x[4] for x in results], dtype=np.float32)
-        done = np.asarray([x[5] for x in results], dtype=np.float32)
-        summaries = [x[6] for x in results if x[6] is not None]
-        return obs, c_state, mask, emask, rew, done, summaries
+        nfeats = np.stack([x[4] for x in results], axis=0)
+        rew = np.asarray([x[5] for x in results], dtype=np.float32)
+        done = np.asarray([x[6] for x in results], dtype=np.float32)
+        summaries = [x[7] for x in results if x[7] is not None]
+        return obs, c_state, mask, emask, nfeats, rew, done, summaries
 
     def close(self) -> None:
         for r in self.remotes:

@@ -20,7 +20,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--preset",
         type=str,
-        default="v7_3_rmuc2027_56nodes",
+        default="v8_0_rmuc2027_pointer_heat",
         choices=[
             "smoke",
             "stage1_fast",
@@ -31,6 +31,7 @@ def parse_args() -> argparse.Namespace:
             "v7_1_rmuc2027_strict_info_faults",
             "v7_2_rmuc2027_legal_aux_counter",
             "v7_3_rmuc2027_56nodes",
+            "v8_0_rmuc2027_pointer_heat",
             "stage2_full",
         ],
     )

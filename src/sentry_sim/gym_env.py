@@ -17,9 +17,31 @@ CAP_ORDER = ("CRAWL_TUNNEL", "DROP_STEP2", "JUMP_HIGHLAND", "VAULT_TUNNEL")
 STANCES = ("mobile", "attack", "defense", "enh_mobile", "enh_attack", "enh_defense")
 FIRE_INTENTS = ("combat", "siege", "interact")
 ECON_CMDS = ("hold_gold", "buyback", "remote_heal")
+NODE_FEAT_DIM = 24
+
+_COVER_TAGS = frozenset({"cover", "pillar_peek", "fortress_flank", "base_flank", "ooc_cover", "ambush"})
+_OBJECTIVE_TAGS = frozenset(
+    {
+        "outpost",
+        "central_buff_red",
+        "central_buff_blue",
+        "fortress",
+        "base",
+        "rune_activation",
+        "supply",
+    }
+)
+_TACTICAL_DUEL_TAGS = frozenset({"spawn_camp", "outpost_siege", "duel", "highland", "choke"})
 
 
-def build_sentry_obs(eng: RMUC2027Engine, team: str, steps_since_target_change: int = 7) -> np.ndarray:
+def build_sentry_obs(
+    eng: RMUC2027Engine,
+    team: str,
+    steps_since_target_change: int = 7,
+    no_cross_midfield_before_s: float = 0.0,
+    num_forbidden_nodes: int = 0,
+    gold_reserve_floor: float = 0.0,
+) -> np.ndarray:
     """Canonical 189D RMUC 2027 V1.0.0 Legal POMDP Observation (100% Symmetric Ego-Mirrored for Red & Blue).
 
     Strictly enforces official information boundaries:
@@ -280,7 +302,134 @@ def build_sentry_obs(eng: RMUC2027Engine, team: str, steps_since_target_change: 
         )
         feats.extend([1.0 if c in real_e.capabilities else 0.0 for c in CAP_ORDER])
 
+    # 8. v8.0 Official 0x0202 17mm Barrel Heat (2) + Active Pre-Match Hard Constraints (4) = 6D (100% legal!)
+    heat_frac = float(np.clip(s.barrel_heat / max(1.0, s.barrel_heat_limit), 0.0, 1.5))
+    heat_headroom = float(np.clip(1.0 - heat_frac, 0.0, 1.0))
+    no_cross_rem = float(np.clip((no_cross_midfield_before_s - eng.t) / 120.0, 0.0, 1.5))
+    feats.extend(
+        [
+            heat_frac,
+            heat_headroom,
+            no_cross_rem,
+            1.0 if num_forbidden_nodes > 0 else 0.0,
+            min(1.0, float(num_forbidden_nodes) / max(1.0, float(n_nodes))),
+            min(1.5, float(gold_reserve_floor) / 400.0),
+        ]
+    )
+
     return np.asarray(feats, dtype=np.float32)
+
+
+def build_sentry_node_feats(
+    eng: RMUC2027Engine,
+    team: str,
+    action_mask: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Build (num_nodes, 16) 100% legal ego-mirrored geometric & tactical node features for Node-Aware Pointer Head.
+
+    Indexed in Red-centric ego frame: ego_i in 0..half-1 is own half, half..N-1 is enemy half.
+    Uses ONLY real-robot legal information (static map + own pos/caps + 0x0101 territories + 0x020B allies + Radar/LOS beliefs).
+    """
+    g = eng.graph
+    n_nodes = g.num_nodes
+    half = n_nodes // 2
+    w, h = g.width_m, g.height_m
+    s = eng.robots[f"{team}_sentry"]
+    opp = "blue" if team == "red" else "red"
+    beliefs = eng.enemy_beliefs_by_team[team]
+
+    sx_ego = (s.x / w) if team == "red" else ((w - s.x) / w)
+    sy_ego = (s.y / h) if team == "red" else ((h - s.y) / h)
+
+    # Pre-collect alive allies & fresh believed enemies (fast O(4) loops)
+    allies_xy = [
+        (eng.robots[f"{team}_{sl}"].x, eng.robots[f"{team}_{sl}"].y)
+        for sl in ("heavy", "infantry_1", "infantry_2")
+        if eng.robots[f"{team}_{sl}"].alive
+    ]
+    fresh_enemies = [
+        (b.est_x, b.est_y)
+        for b in beliefs.values()
+        if b.age_s < 8.0 and b.confidence > 0.25
+    ]
+
+    # Pre-compute territory opportunity per world node index
+    terr_opp = np.zeros(n_nodes, dtype=np.float32)
+    for tr in eng.territories.values():
+        val = 1.0 if tr.controller != team else (0.5 if tr.contested else -0.2)
+        for b_idx in tr.buff_node_indices:
+            terr_opp[b_idx] = max(terr_opp[b_idx], val)
+
+    # Cache shortest costs from Sentry's current node
+    g._ensure_cached(s.capabilities)
+    cost_row = g._sp_cache[s.capabilities][0][s.current_node_idx]
+
+    out = np.zeros((n_nodes, NODE_FEAT_DIM), dtype=np.float32)
+    for ego_i in range(n_nodes):
+        world_i = ego_i if team == "red" else ((ego_i + half) % n_nodes)
+        n = g.nodes[world_i]
+        nx_ego = (n.x / w) if team == "red" else ((w - n.x) / w)
+        ny_ego = (n.y / h) if team == "red" else ((h - n.y) / h)
+
+        c = cost_row[world_i]
+        travel_norm = 2.0 if not np.isfinite(c) else min(2.0, float(c) / 20.0)
+
+        allies_near = 0
+        for ax, ay in allies_xy:
+            if (ax - n.x) ** 2 + (ay - n.y) ** 2 <= 12.25:  # 3.5m^2
+                allies_near += 1
+
+        enemies_near = 0
+        closest_e = None
+        closest_d2 = 72.25  # 8.5m^2
+        for ex, ey in fresh_enemies:
+            d2 = (ex - n.x) ** 2 + (ey - n.y) ** 2
+            if d2 <= 16.0:  # 4.0m^2
+                enemies_near += 1
+            if d2 < closest_d2:
+                closest_d2 = d2
+                closest_e = (ex, ey)
+
+        has_los_enemy = 0.0
+        if closest_e is not None and g.has_los(n.x, n.y, n.z, closest_e[0], closest_e[1], 0.2):
+            has_los_enemy = 1.0
+
+        is_legal = 1.0
+        if action_mask is not None:
+            # Note: action_mask for Red is world-indexed (same as ego); for Blue ego-indexed if passed in ego frame
+            mask_idx = world_i if team == "red" else ego_i
+            if mask_idx < len(action_mask):
+                is_legal = 1.0 if bool(action_mask[mask_idx]) else 0.0
+
+        tags = n.tags
+        out[ego_i, 0] = nx_ego
+        out[ego_i, 1] = ny_ego
+        out[ego_i, 2] = n.z
+        out[ego_i, 3] = nx_ego - sx_ego
+        out[ego_i, 4] = ny_ego - sy_ego
+        out[ego_i, 5] = travel_norm
+        out[ego_i, 6] = 1.0 if world_i == s.current_node_idx else 0.0
+        out[ego_i, 7] = 1.0 if world_i == s.target_node_idx else 0.0
+        # Explicit functional role bits (11D) so Pointer Attention never confuses Base/Outpost/Supply/Buff/Cover!
+        out[ego_i, 8] = 1.0 if ego_i < half else 0.0
+        out[ego_i, 9] = 1.0 if "supply" in tags else 0.0
+        out[ego_i, 10] = 1.0 if "base" in tags else 0.0
+        out[ego_i, 11] = 1.0 if "fortress" in tags else 0.0
+        out[ego_i, 12] = 1.0 if "outpost" in tags else 0.0
+        out[ego_i, 13] = 1.0 if ("central_buff_red" in tags or "central_buff_blue" in tags) else 0.0
+        out[ego_i, 14] = 1.0 if "rune_activation" in tags else 0.0
+        out[ego_i, 15] = 1.0 if ("spawn_camp" in tags or "choke" in tags) else 0.0
+        out[ego_i, 16] = 1.0 if "outpost_siege" in tags else 0.0
+        out[ego_i, 17] = 1.0 if (tags & _COVER_TAGS) else 0.0
+        out[ego_i, 18] = 1.0 if "highland" in tags else 0.0
+        # Live dynamic tactical state (5D)
+        out[ego_i, 19] = terr_opp[world_i]
+        out[ego_i, 20] = allies_near / 3.0
+        out[ego_i, 21] = enemies_near / 4.0
+        out[ego_i, 22] = has_los_enemy
+        out[ego_i, 23] = is_legal
+
+    return out
 
 
 class SentryTacticsEnv(gym.Env):
@@ -333,7 +482,7 @@ class SentryTacticsEnv(gym.Env):
         else:
             self.action_space = spaces.Discrete(self.num_nodes)
 
-        # Actor POMDP observation layout (195 dims — 100% real-robot legal RMUC 2027 V1.0.0!):
+        # Actor POMDP observation layout (201 dims — 100% real-robot legal RMUC 2027 V1.0.0!):
         #   24 global referee, public 0x0101 & Info-Wave-gated enemy macro
         # + 9  radar freshness, Sec 5.7.4 Info/Jam Waves, double-vuln, darts & Info-Wave enemy gold
         # + 9  100% legal multi-time-scale damage/attrition telemetry (5s/25s/90s own dmg + spike + team 0x0003 + ammo + XP rate)
@@ -343,8 +492,10 @@ class SentryTacticsEnv(gym.Env):
         # + 4  Infantry levels (own 2 unconditional + enemy 2 strictly Info-Wave gated)
         # + 30 friendly teammates (3 x 10, from Referee 0x020B + 0x0003)
         # + 68 enemy POMDP beliefs (4 x 17: pos, vel, base dist/closing speed, conf, age, LOS/radar/has_hp_info, HP, caps)
-        # = 195 float32 features
-        self.obs_dim = 24 + 9 + 9 + 11 + 12 + 28 + 4 + 30 + 68
+        # + 6  v8.0 Official 0x0202 17mm barrel heat (2) + active pre-match hard constraints (4)
+        # = 201 float32 features (+ 56 x 16D per-node legal geometric features in info["node_feats"]!)
+        self.obs_dim = 24 + 9 + 9 + 11 + 12 + 28 + 4 + 30 + 68 + 6
+        self.node_feat_dim = NODE_FEAT_DIM
         self.observation_space = spaces.Box(
             low=-2.5, high=2.5, shape=(self.obs_dim,), dtype=np.float32
         )
@@ -356,6 +507,7 @@ class SentryTacticsEnv(gym.Env):
 
         self.forbidden_node_indices: set[int] = set()
         self.no_cross_midfield_before_s: float = 0.0
+        self.gold_reserve_floor: float = 0.0
         self._steps_since_target_change: int = 0
         self._last_node_action: int = -1
         self._enemy_sentry_override_fn = None
@@ -367,6 +519,7 @@ class SentryTacticsEnv(gym.Env):
         self,
         forbidden_nodes: Optional[Iterable[str]] = None,
         no_cross_midfield_before_s: float = 0.0,
+        gold_reserve_floor: float = 0.0,
     ) -> None:
         if forbidden_nodes is not None:
             self.forbidden_node_indices = {
@@ -375,6 +528,7 @@ class SentryTacticsEnv(gym.Env):
         else:
             self.forbidden_node_indices = set()
         self.no_cross_midfield_before_s = float(no_cross_midfield_before_s)
+        self.gold_reserve_floor = max(0.0, float(gold_reserve_floor))
 
     def get_action_mask(self) -> np.ndarray:
         sentry = self.engine.robots[f"{self.agent_team}_sentry"]
@@ -424,10 +578,14 @@ class SentryTacticsEnv(gym.Env):
     def get_econ_mask(self) -> np.ndarray:
         """Boolean mask (3,) for 0x0120 economy commands: [hold_gold, buyback, remote_heal]."""
         s = self.engine.robots[f"{self.agent_team}_sentry"]
-        return np.array(
-            [True, self.engine.can_buyback(s), self.engine.can_remote_heal(s)],
-            dtype=bool,
+        own_gold = self.engine.teams[self.agent_team].gold
+        can_bb = self.engine.can_buyback(s) and (
+            own_gold - self.engine.buyback_cost_for(s) >= self.gold_reserve_floor - 1e-6
         )
+        can_rh = self.engine.can_remote_heal(s) and (
+            own_gold - self.engine.remote_heal_cost_for(s) >= self.gold_reserve_floor - 1e-6
+        )
+        return np.array([True, can_bb, can_rh], dtype=bool)
 
     def reset(
         self,
@@ -452,16 +610,19 @@ class SentryTacticsEnv(gym.Env):
         self._last_node_action = self.engine.robots[f"{self.agent_team}_sentry"].current_node_idx
         self.forbidden_node_indices = set()
         self.no_cross_midfield_before_s = 0.0
+        self.gold_reserve_floor = 0.0
 
-        if "forbidden_nodes" in options or "no_cross_midfield_before_s" in options:
+        if "forbidden_nodes" in options or "no_cross_midfield_before_s" in options or "gold_reserve_floor" in options:
             self.set_hard_constraints(
                 forbidden_nodes=options.get("forbidden_nodes"),
                 no_cross_midfield_before_s=float(options.get("no_cross_midfield_before_s", 0.0)),
+                gold_reserve_floor=float(options.get("gold_reserve_floor", 0.0)),
             )
         elif self.augment_human_directives and self.engine.rng.random() < 0.25:
-            if self.engine.rng.random() < 0.50:
+            roll = self.engine.rng.random()
+            if roll < 0.40:
                 self.no_cross_midfield_before_s = float(self.engine.rng.uniform(35.0, 120.0))
-            else:
+            elif roll < 0.80:
                 own_base = self.engine.graph.resolve_anchor(self.agent_team, "OWN_BASE")
                 own_sup = self.engine.graph.resolve_anchor(self.agent_team, "OWN_SUPPLY")
                 forbid_tag = f"forbidden_{self.agent_team}"
@@ -473,6 +634,8 @@ class SentryTacticsEnv(gym.Env):
                 k = int(self.engine.rng.integers(1, 4))
                 chosen = self.engine.rng.choice(pool, size=k, replace=False)
                 self.forbidden_node_indices = {int(c) for c in chosen}
+            else:
+                self.gold_reserve_floor = float(self.engine.rng.choice([150.0, 250.0, 350.0]))
 
         obs = self._build_obs()
         info = self._build_info({}, obs)
@@ -601,7 +764,23 @@ class SentryTacticsEnv(gym.Env):
         return float(np.clip(sign * vx / 4.0, -1.5, 1.5)), float(np.clip(sign * vy / 4.0, -1.5, 1.5))
 
     def _build_obs(self) -> np.ndarray:
-        return build_sentry_obs(self.engine, self.agent_team, self._steps_since_target_change)
+        return build_sentry_obs(
+            self.engine,
+            self.agent_team,
+            self._steps_since_target_change,
+            no_cross_midfield_before_s=self.no_cross_midfield_before_s,
+            num_forbidden_nodes=len(self.forbidden_node_indices),
+            gold_reserve_floor=self.gold_reserve_floor,
+        )
+
+    def _build_node_feats(self, action_mask: np.ndarray) -> np.ndarray:
+        # Note: convert world-indexed mask into ego-indexed mask when agent_team == "blue"
+        if self.agent_team == "red":
+            ego_mask = action_mask
+        else:
+            half = self.num_nodes // 2
+            ego_mask = np.roll(action_mask, -half)
+        return build_sentry_node_feats(self.engine, self.agent_team, action_mask=ego_mask)
 
     def _build_privileged_state(self, obs: np.ndarray) -> np.ndarray:
         eng = self.engine
@@ -659,12 +838,14 @@ class SentryTacticsEnv(gym.Env):
     def _build_info(self, stats: Dict[str, float], obs: np.ndarray) -> Dict[str, Any]:
         sentry = self.engine.robots[f"{self.agent_team}_sentry"]
         sx, _ = self._norm_xy(sentry.x, sentry.y)
+        amask = self.get_action_mask()
         return {
             "t": self.engine.t,
             "winner": self.engine.winner,
             "win_reason": self.engine.win_reason,
-            "action_mask": self.get_action_mask(),
+            "action_mask": amask,
             "econ_mask": self.get_econ_mask(),
+            "node_feats": self._build_node_feats(amask),
             "critic_state": self._build_privileged_state(obs),
             "red_control": self.engine.teams["red"].control_degree,
             "blue_control": self.engine.teams["blue"].control_degree,

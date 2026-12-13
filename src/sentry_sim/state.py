@@ -66,6 +66,11 @@ class RobotState:
     dps_taken_ema_25s: float = 0.0      # Legal 0x0206/0x0201 single-skirmish intensity (25s)
     dps_taken_ema_90s: float = 0.0      # Legal 0x0206/0x0201 multi-window match average (90s)
     ammo_spent_ema_15s: float = 0.0     # Legal 0x0208 own firing expenditure rate (rds/s)
+    # v8.0 Official 0x0202 17mm Barrel Heat Pool + Sim-to-Real Navigation Execution Lag
+    barrel_heat: float = 0.0            # Current 17mm heat (10 heat/shot; 0 heat/shot in enh_attack!)
+    barrel_heat_limit: float = 260.0    # Official RMUC 2027 Sentry 17mm heat limit
+    nav_replan_lag_s: float = 0.0       # Remaining nav replanning delay on target switch
+    last_cmd_target_idx: int = -1       # Tracks target switches for realistic nav lag
 
     # Status timers
     alive: bool = True
