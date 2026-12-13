@@ -526,3 +526,63 @@ def test_v6_official_rmuc2027_v1_rules():
         eng.step(sentry_target_node_idx=rn.idx, sentry_stance="defense", sentry_fire_intent="interact")
     assert eng.is_rune_unclaimed_for("red") is False
     assert eng.teams["red"].rune_buff_timer_s > 30.0
+
+
+def test_v7_experience_leveling_tech_core_cap_and_high_level_infantry_strength():
+    """Verify Official RMUC 2027 Sec 5.5 XP/Leveling: Tech Core Lv.5->7->10 caps, Small Rune 2x XP, Lv.10 > Sentry."""
+    eng = RMUC2027Engine(
+        ROOT / "configs" / "rules_rmuc2027.yaml",
+        ROOT / "configs" / "map_rmuc2027.yaml",
+        ROOT / "configs" / "playbooks.yaml",
+    )
+    sc = ScenarioConfig(
+        start_mode="full_match",
+        red_infantry_configs=("standard", "standard"),
+        blue_infantry_configs=("standard", "standard"),
+        red_dart_profile="offline",
+        blue_dart_profile="offline",
+    )
+    eng.reset(seed=2027, scenario=sc)
+    inf = eng.robots["red_infantry_1"]
+    inf.chassis_priority = "hp_priority"
+    inf.shooter_priority = "cooling_priority"
+    inf.base_dps_scale = 1.0
+    inf.base_speed_scale = 1.0
+    eng._apply_infantry_level_stats(inf, grant_hp_delta=False)
+    inf.hp = inf.max_hp
+    assert inf.level == 1
+    assert math.isclose(inf.max_hp, 200.0)
+    lv1_dps = inf.dps_robot
+
+    # 1. Without Tech Core Lv.2, Infantry is strictly capped at Lv.5 (Table 5-12)!
+    eng.teams["red"].tech_core_level = 1
+    eng.grant_infantry_xp(inf, 10000.0)
+    assert inf.level == 5
+    assert math.isclose(inf.max_hp, 300.0)
+    assert math.isclose(inf.hp, 300.0)  # Level-up HP delta immediately added!
+
+    # 2. Tech Core Lv.2 unlocks Lv.7 cap; Lv.3 unlocks Lv.10 cap (400 HP & higher DPS than Sentry)!
+    eng.teams["red"].tech_core_level = 2
+    eng.grant_infantry_xp(inf, 5000.0)
+    assert inf.level == 7
+    assert math.isclose(inf.max_hp, 350.0)
+
+    eng.teams["red"].tech_core_level = 3
+    eng.grant_infantry_xp(inf, 5000.0)
+    assert inf.level == 10
+    assert math.isclose(inf.max_hp, 400.0)
+    assert inf.dps_robot > lv1_dps * 1.75
+    assert inf.dps_robot > eng.robots["red_sentry"].dps_robot  # Lv.10 infantry out-DPSes base Sentry!
+
+    # 3. Small Rune 2x XP bonus up to 1200 cap (Sec 5.6.3)
+    inf2 = eng.robots["red_infantry_2"]
+    inf2.level = 1
+    inf2.xp = 0.0
+    eng.teams["red"].rune_active_type = "small"
+    eng.teams["red"].rune_buff_timer_s = 40.0
+    eng.teams["red"].small_rune_bonus_xp_remaining = 1200.0
+    eng.grant_infantry_xp(inf2, 600.0)
+    assert math.isclose(inf2.xp, 1200.0)  # 600 base + 600 bonus!
+    assert math.isclose(eng.teams["red"].small_rune_bonus_xp_remaining, 600.0)
+    assert inf2.level == 3  # 1200 >= 1100 threshold!
+

@@ -263,7 +263,9 @@ class RMUC2027Engine:
                     init_ammo = float(rc.get("initial_ammo", 0.0))
 
                 rid = f"{team}_{slot}"
-                self.robots[rid] = RobotState(
+                ch_prio = str(self.rng.choice(["hp_priority", "power_priority"])) if rclass == "infantry" else "hp_priority"
+                sh_prio = str(self.rng.choice(["cooling_priority", "burst_priority"])) if rclass == "infantry" else "cooling_priority"
+                rob = RobotState(
                     robot_id=rid,
                     team=team,
                     slot=slot,
@@ -277,6 +279,14 @@ class RMUC2027Engine:
                     target_node_idx=spawn_idx,
                     max_hp=max_hp,
                     hp=max_hp,
+                    level=1,
+                    xp=0.0,
+                    chassis_priority=ch_prio,
+                    shooter_priority=sh_prio,
+                    base_speed_scale=spd_jitter,
+                    base_dps_scale=dps_jitter,
+                    chassis_hp_mult=float(cc["hp_mult"]),
+                    chassis_spd_mult=float(cc["speed_mult"]),
                     ammo_max=ammo_cap,
                     ammo=init_ammo,
                     finite_match_ammo=finite_ammo,
@@ -293,6 +303,10 @@ class RMUC2027Engine:
                     retreat_ammo_frac=float(self.rng.uniform(0.08, 0.22)),
                     aggression_bias=float(self.rng.uniform(0.20, 0.90)),
                 )
+                if rclass == "infantry":
+                    self._apply_infantry_level_stats(rob, grant_hp_delta=False)
+                    rob.hp = rob.max_hp
+                self.robots[rid] = rob
 
         # 4. Initialize Team Directors (Curated + 45% Procedural Random Plays)
         self.directors = {}
@@ -341,6 +355,67 @@ class RMUC2027Engine:
 
         if self.record_replay:
             self._record_snapshot()
+
+    def infantry_level_cap(self, team: str) -> int:
+        """Official Table 5-12: Infantry level cap unlocked by team Tech Core level (5 / 5 / 7 / 10 / 10)."""
+        xp_cfg = self.rules.get("experience_system", {})
+        caps = [int(x) for x in xp_cfg.get("level_caps_by_tech_core", [5, 5, 7, 10, 10])]
+        lvl = self.teams[team].tech_core_level
+        return caps[min(lvl, len(caps) - 1)]
+
+    def _apply_infantry_level_stats(self, r: RobotState, grant_hp_delta: bool = True) -> None:
+        """Official Sec 5.5.2 (Table 5-17 / 5-18): Update Infantry HP, power->speed, cooling->DPS for current level."""
+        xp_cfg = self.rules.get("experience_system", {})
+        if not xp_cfg.get("enabled", True) or r.robot_class != "infantry":
+            return
+        idx = max(0, min(9, r.level - 1))
+        ch_cfg = xp_cfg["infantry_chassis_types"][r.chassis_priority]
+        sh_cfg = xp_cfg["infantry_shooter_types"][r.shooter_priority]
+
+        new_max_hp = float(ch_cfg["hp"][idx]) * r.chassis_hp_mult
+        if grant_hp_delta and new_max_hp > r.max_hp and r.alive:
+            r.hp = min(new_max_hp, r.hp + (new_max_hp - r.max_hp))
+        r.max_hp = new_max_hp
+
+        power_w = float(ch_cfg["power_w"][idx])
+        # Map 45W..100W -> 2.30..3.25 m/s base speed (Lv.10 100W infantry is fast & agile!)
+        base_spd = 2.30 + 0.95 * max(0.0, (power_w - 45.0) / 55.0)
+        r.speed_mps = base_spd * r.chassis_spd_mult * r.base_speed_scale
+
+        cooling = float(sh_cfg["cooling_per_s"][idx])
+        dps_scale = float(sh_cfg.get("dps_scale", 1.0))
+        # Official cooling growth (12->30/s for cooling_priority, 5->20/s * 1.38 for burst_priority):
+        # Lv.1 ~ 38 DPS (loses 1v1 to Sentry); Lv.5 ~ 62 DPS; Lv.10 ~ 95 DPS + 400 HP (beats solo Sentry 1v1!)
+        eff_cool = cooling * dps_scale
+        r.dps_robot = (26.0 + 2.35 * eff_cool) * r.base_dps_scale
+        r.dps_structure = (15.0 + 1.35 * eff_cool) * r.base_dps_scale
+        r.ammo_per_s = max(1.8, 0.17 * cooling * (1.20 if r.shooter_priority == "burst_priority" else 1.0))
+
+    def grant_infantry_xp(self, r: RobotState, raw_xp: float) -> None:
+        """Official Sec 5.5.1 & 5.6.3: Award XP to Infantry (with Small Rune 2x bonus up to 1200 cap & Tech Core level cap)."""
+        xp_cfg = self.rules.get("experience_system", {})
+        if not xp_cfg.get("enabled", True) or r.robot_class != "infantry" or raw_xp <= 0.0:
+            return
+        cap = self.infantry_level_cap(r.team)
+        if r.level >= cap:
+            return
+
+        ts = self.teams[r.team]
+        total_xp = raw_xp
+        # Official Sec 5.6.3: Small Rune doubles infantry XP gain up to 1200 bonus XP per activation!
+        if ts.rune_active_type == "small" and ts.rune_buff_timer_s > 0.0 and ts.small_rune_bonus_xp_remaining > 0.0:
+            bonus = min(raw_xp, ts.small_rune_bonus_xp_remaining)
+            ts.small_rune_bonus_xp_remaining = max(0.0, ts.small_rune_bonus_xp_remaining - bonus)
+            total_xp += bonus
+
+        thresholds = [float(x) for x in xp_cfg.get("level_xp_thresholds", [0, 550, 1100, 1650, 2200, 2750, 3300, 3850, 4400, 5000])]
+        r.xp += total_xp
+        old_lvl = r.level
+        while r.level < cap and r.level < len(thresholds) and r.xp >= thresholds[r.level]:
+            r.level += 1
+        if r.level > old_lvl:
+            self._apply_infantry_level_stats(r, grant_hp_delta=True)
+            self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 升级至 Lv.{r.level} ({r.max_hp:.0f} HP)!")
 
     def set_match_time(self, t_s: float) -> None:
         """Safely jump match clock (for scenario setups/probes) without triggering backlog gold dumps."""
@@ -398,6 +473,13 @@ class RMUC2027Engine:
                 hp_by_lvl = [400.0, 450.0, 500.0, 600.0, 600.0]
                 r.max_hp = hp_by_lvl[min(lvl, 4)]
                 r.heavy_42mm_unlocked = (lvl >= 3) or (elapsed >= self.decisive_unlock_s)
+            elif r.robot_class == "infantry":
+                cap = self.infantry_level_cap(r.team)
+                est_max = max(1, min(cap, int(1 + prog * cap * 1.15)))
+                r.level = int(self.rng.integers(1, est_max + 1))
+                thresholds = [float(x) for x in self.rules.get("experience_system", {}).get("level_xp_thresholds", [0, 550, 1100, 1650, 2200, 2750, 3300, 3850, 4400, 5000])]
+                r.xp = thresholds[min(r.level - 1, len(thresholds) - 1)]
+                self._apply_infantry_level_stats(r, grant_hp_delta=False)
             if r.robot_class == "sentry":
                 r.stance_mobile_used_s = float(self.rng.uniform(0.0, min(200.0, elapsed * 0.45)))
                 r.stance_attack_used_s = float(self.rng.uniform(0.0, min(200.0, elapsed * 0.55)))
@@ -412,7 +494,7 @@ class RMUC2027Engine:
                 n.idx for n in self.graph.nodes
                 if n.idx == base_idx or math.isfinite(self.graph.shortest_cost(base_idx, n.idx, r.capabilities))
             ]
-            dead_p = 0.28 if r.robot_id == f"{self.agent_team}_sentry" else 0.18
+            dead_p = 0.25 if r.robot_id == f"{self.agent_team}_sentry" else 0.18
             if self.rng.random() < dead_p:
                 r.alive = False
                 r.hp = 0.0
@@ -436,6 +518,21 @@ class RMUC2027Engine:
                 r.x, r.y, r.z = node.x, node.y, node.z
                 r.hp = r.max_hp * float(self.rng.uniform(0.28, 1.0))
                 r.ammo = r.ammo_max * float(self.rng.uniform(0.15, 1.0))
+
+        # High-value Rune curriculum snapshot (12% of midgame starts) to let RL discover Small/Large Rune value!
+        s_agent = self.robots[f"{self.agent_team}_sentry"]
+        if s_agent.alive and self.rng.random() < 0.12:
+            if self.t < 170.0:
+                self.set_match_time(float(self.rng.uniform(10.0, 155.0)))
+            else:
+                self.set_match_time(float(self.rng.uniform(185.0, 385.0)))
+            rn_idx = self.graph.resolve_anchor(self.agent_team, "OWN_RUNE_ZONE")
+            rn = self.graph.nodes[rn_idx]
+            s_agent.current_node_idx = rn_idx
+            s_agent.target_node_idx = rn_idx
+            s_agent.x, s_agent.y, s_agent.z = rn.x, rn.y, rn.z
+            s_agent.hp = max(s_agent.hp, s_agent.max_hp * 0.65)
+            s_agent.ammo = max(s_agent.ammo, 120.0)
 
     def _schedule_darts(self) -> None:
         """Schedule at most 4 darts TOTAL per team for the entire match (1x4 or 2x2 windows)."""
@@ -663,10 +760,10 @@ class RMUC2027Engine:
         return spd, dps, def_b, vuln_b, cool_pen
 
     def buyback_cost_for(self, r: RobotState) -> float:
-        """Official Table 5-7: ceil(elapsed / 60) * 80 + level * 20 (Sentry = Lv.1)."""
+        """Official Table 5-7: ceil(elapsed / 60) * 80 + level * 20 (Sentry = Lv.1, Infantry = actual level)."""
         ec = self.rules.get("economy", {})
         mins = max(1, math.ceil(max(1.0, self.t) / 60.0))
-        level = 1 if r.robot_class == "sentry" else 3
+        level = 1 if r.robot_class == "sentry" else (r.level if r.robot_class == "infantry" else 3)
         return float(mins * float(ec.get("buyback_min_step_cost", 80.0)) + level * float(ec.get("buyback_level_cost", 20.0)))
 
     def remote_heal_cost_for(self, r: RobotState) -> float:
@@ -753,6 +850,7 @@ class RMUC2027Engine:
         sentry_fire_intent: str = "combat",
         sentry_econ_cmd: int = 0,
         use_director_for_agent_sentry: bool = False,
+        enemy_sentry_action: Optional[Tuple[int, str, str, int]] = None,
     ) -> Tuple[bool, Dict[str, float]]:
         """Advance simulation by one decision step (decision_dt_s)."""
         if self.done:
@@ -775,7 +873,10 @@ class RMUC2027Engine:
             "sentry_outpost_destroyed": 0.0,
             "sentry_rune_small": 0.0,
             "sentry_rune_large": 0.0,
+            "sentry_rune_progress_delta": 0.0,
             "sentry_fortress_breach": 0.0,
+            "sentry_breach_progress_delta": 0.0,
+            "sentry_breach_in_def": 0.0,
             "control_delta_diff": 0.0,
             "own_base_dmg": 0.0,
             "enemy_base_dmg": 0.0,
@@ -798,6 +899,18 @@ class RMUC2027Engine:
                 self.apply_sentry_stance(agent_sentry, sentry_stance)
                 if sentry_fire_intent in ("combat", "siege", "interact"):
                     agent_sentry.fire_intent = sentry_fire_intent
+
+        if enemy_sentry_action is not None:
+            e_node, e_stance, e_intent, e_econ = enemy_sentry_action
+            enemy_sentry = self.robots[f"{self.enemy_team}_sentry"]
+            if e_econ == 1:
+                self.execute_buyback(enemy_sentry)
+            elif e_econ == 2:
+                self.execute_remote_heal(enemy_sentry)
+            enemy_sentry.target_node_idx = int(e_node)
+            self.apply_sentry_stance(enemy_sentry, e_stance)
+            if e_intent in ("combat", "siege", "interact"):
+                enemy_sentry.fire_intent = e_intent
 
         prev_ctrl_diff = (
             self.teams[self.agent_team].control_degree - self.teams[self.enemy_team].control_degree
@@ -823,7 +936,11 @@ class RMUC2027Engine:
                 rw_type,
                 under_threat,
             )
-            skip = {"sentry"} if (team == self.agent_team and not use_director_for_agent_sentry) else set()
+            skip = set()
+            if team == self.agent_team and not use_director_for_agent_sentry:
+                skip.add("sentry")
+            if team == self.enemy_team and enemy_sentry_action is not None:
+                skip.add("sentry")
             bot_actions = self.directors[team].decide_actions(
                 self.decision_dt,
                 self.teams[team],
@@ -979,6 +1096,11 @@ class RMUC2027Engine:
             if can_breach and breachers:
                 ts.fortress_breach_retain_timer_s = retain_s
                 ts.fortress_breach_progress_s += dt
+                for b in breachers:
+                    if b.robot_id == f"{self.agent_team}_sentry":
+                        self.step_stats["sentry_breach_progress_delta"] += dt
+                        if b.stance in ("defense", "enh_defense"):
+                            self.step_stats["sentry_breach_in_def"] += dt
                 if ts.fortress_breach_progress_s >= req_s:
                     ts.fortress_breach_progress_s = 0.0
                     ts.fortress_breach_retain_timer_s = 0.0
@@ -1411,26 +1533,39 @@ class RMUC2027Engine:
             rtype, widx = rw
             rcfg = self.rules["energy_mechanism"][f"{rtype}_rune"]
             rate = 1.15 if r.fire_intent == "interact" else 1.0
+            prev_prog = r.rune_attempt_progress_s
             r.rune_attempt_progress_s += dt * rate
+            if r.robot_id == f"{self.agent_team}_sentry" and r.rune_attempt_progress_s > max(0.0, prev_prog):
+                self.step_stats["sentry_rune_progress_delta"] += r.rune_attempt_progress_s - max(0.0, prev_prog)
             r.ammo = max(0.0, r.ammo - 3.0 * dt)
             if r.rune_attempt_progress_s >= float(rcfg["activation_time_s"]):
                 if self.rng.random() < ts.rune_skill:
                     r.rune_attempt_progress_s = 0.0
                     self._rune_claimed_windows.add((r.team, rtype, widx))
                     ts.rune_active_type = rtype
+                    xp_cfg = self.rules.get("experience_system", {})
                     if rtype == "small":
                         ts.rune_buff_timer_s = float(rcfg.get("duration_s", 45.0))
                         ts.rune_atk_mult = float(rcfg.get("atk_mult", 1.0))
                         ts.rune_def_bonus = float(rcfg.get("def_bonus", 0.25))
                         ts.rune_cooling_mult = float(rcfg.get("cooling_mult", 1.0))
+                        ts.small_rune_bonus_xp_remaining = float(xp_cfg.get("small_rune_bonus_xp_cap", 1200.0))
                     else:
-                        # Table 5-22 / 5-23 scaled by team rune skill (ring accuracy)
                         if ts.rune_skill >= 0.85:
                             ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 3.0, 0.50, 5.0, 55.0
                         elif ts.rune_skill >= 0.65:
                             ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 2.0, 0.25, 3.0, 45.0
                         else:
                             ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 1.5, 0.25, 2.0, 35.0
+                        # Official Sec 5.6.3: Large Rune splits 750 XP equally among alive friendly Infantry!
+                        alive_infs = [
+                            inf for inf in self.robots.values()
+                            if inf.team == r.team and inf.robot_class == "infantry" and inf.alive
+                        ]
+                        if alive_infs:
+                            share = float(xp_cfg.get("large_rune_instant_xp", 750.0)) / len(alive_infs)
+                            for inf in alive_infs:
+                                self.grant_infantry_xp(inf, share)
                     ts.rune_def_mult = 1.0 / max(0.25, 1.0 - ts.rune_def_bonus)
                     r.runes_activated += 1
                     if r.robot_id == f"{self.agent_team}_sentry":
@@ -1632,6 +1767,28 @@ class RMUC2027Engine:
                 r.ammo = max(0.0, r.ammo - ammo_cost)
             r.time_since_combat_s = 0.0
 
+            xp_cfg = self.rules.get("experience_system", {})
+            # Official Table 5-14: Infantry gains +1 XP per 17mm shot fired!
+            if r.robot_class == "infantry":
+                self.grant_infantry_xp(r, r.ammo_per_s * dt * float(xp_cfg.get("xp_per_shot", 1.0)))
+
+            def _award_damage_xp(dmg_val: float, xp_per_dmg: float) -> None:
+                if dmg_val <= 0.0:
+                    return
+                raw = dmg_val * xp_per_dmg
+                if r.robot_class == "infantry":
+                    self.grant_infantry_xp(r, raw)
+                elif r.robot_class == "sentry":
+                    # Official Table 5-14: 17mm damage from non-XP robot (Sentry) splits across alive friendly Infantry!
+                    infs = [
+                        inf for inf in self.robots.values()
+                        if inf.team == r.team and inf.robot_class == "infantry" and inf.alive
+                    ]
+                    if infs:
+                        share = raw / len(infs)
+                        for inf in infs:
+                            self.grant_infantry_xp(inf, share)
+
             if kind == "robot":
                 e: RobotState = target  # type: ignore[assignment]
                 # Realistic bidirectional gimbal pitch limit: close-range elevation diff hurts BOTH uphill and downhill!
@@ -1649,6 +1806,7 @@ class RMUC2027Engine:
                     e.remote_heal_pending_s = 0.0
                     self.step_events.append(f"[{self.t:.0f}s] {e.robot_id} 受击导致远程回血失效 (金币不退)!")
                 r.damage_dealt_robots += dmg
+                _award_damage_xp(dmg, float(xp_cfg.get("xp_per_robot_dmg", 4.0)))
 
                 if e.tech_core_progress_s > 0.0:
                     e.tech_core_dmg_taken_window += dmg
@@ -1696,6 +1854,7 @@ class RMUC2027Engine:
                 dmg = r.dps_structure * atk_mult * range_factor * max(0.25, 1.0 - struct_def) * dt
                 site_ts.outpost_hp = max(0.0, site_ts.outpost_hp - dmg)
                 r.damage_dealt_structures += dmg
+                _award_damage_xp(dmg, float(xp_cfg.get("xp_per_outpost_dmg", 2.0)))
                 if r.robot_id == f"{self.agent_team}_sentry":
                     self.step_stats["sentry_outpost_dmg"] += dmg
                 onode = self.graph.nodes[self.graph.resolve_anchor(site_team, "OWN_OUTPOST")]
@@ -1734,6 +1893,7 @@ class RMUC2027Engine:
                 dmg = r.dps_structure * atk_mult * range_factor * base_mult * dt
                 opp_ts.base_hp = max(0.0, opp_ts.base_hp - dmg)
                 r.damage_dealt_structures += dmg
+                _award_damage_xp(dmg, float(xp_cfg.get("xp_per_base_dmg", 0.5)))
                 self._check_base_thresholds(opp_ts)
                 if opp_team == self.agent_team:
                     self.step_stats["own_base_dmg"] += dmg
@@ -1765,6 +1925,13 @@ class RMUC2027Engine:
         lam = self.base_logistics_lambda(victim.team)
         victim.respawn_timer_s = float(min(float(sr["respawn_max_s"]), round(raw_respawn / max(0.5, lam))))
         killer.kills += 1
+        # Official Table 5-14: Kill XP = 50 * victim_lvl * (1 + 0.2 * max(0, victim_lvl - killer_lvl))
+        xp_cfg = self.rules.get("experience_system", {})
+        v_lvl = 1 if victim.robot_class == "sentry" else (victim.level if victim.robot_class == "infantry" else 5)
+        if killer.robot_class == "infantry":
+            diff = max(0, v_lvl - killer.level)
+            kill_xp = float(xp_cfg.get("kill_xp_base", 50.0)) * v_lvl * (1.0 + float(xp_cfg.get("kill_xp_diff_bonus", 0.20)) * diff)
+            self.grant_infantry_xp(killer, kill_xp)
         if killer.robot_id == f"{self.agent_team}_sentry":
             self.step_stats["sentry_kills"] += 1.0
         if victim.robot_id == f"{self.agent_team}_sentry":
@@ -1950,14 +2117,25 @@ class RMUC2027Engine:
             return
         if self.t >= self.duration_s:
             self.done = True
+            # Official RMUC 2027 Sec 5.8 Win Priority:
+            # 1) Base destroyed (handled above) -> 2) Control Degree -> 3) Total Attack Damage -> 4) Total Remaining HP
             rc = self.teams["red"].control_degree
             bc = self.teams["blue"].control_degree
             if abs(rc - bc) > 1e-3:
                 self.winner = "red" if rc > bc else "blue"
                 self.win_reason = "control_degree"
-            elif abs(self.teams["red"].base_hp - self.teams["blue"].base_hp) > 1e-3:
-                self.winner = "red" if self.teams["red"].base_hp > self.teams["blue"].base_hp else "blue"
-                self.win_reason = "base_hp_tiebreak"
+                return
+            red_dmg = sum(r.damage_dealt_robots + r.damage_dealt_structures for r in self.robots.values() if r.team == "red")
+            blue_dmg = sum(r.damage_dealt_robots + r.damage_dealt_structures for r in self.robots.values() if r.team == "blue")
+            if abs(red_dmg - blue_dmg) > 1e-3:
+                self.winner = "red" if red_dmg > blue_dmg else "blue"
+                self.win_reason = "total_damage_tiebreak"
+                return
+            red_hp = sum(r.hp for r in self.robots.values() if r.team == "red" and r.alive) + self.teams["red"].base_hp
+            blue_hp = sum(r.hp for r in self.robots.values() if r.team == "blue" and r.alive) + self.teams["blue"].base_hp
+            if abs(red_hp - blue_hp) > 1e-3:
+                self.winner = "red" if red_hp > blue_hp else "blue"
+                self.win_reason = "total_hp_tiebreak"
             else:
                 self.winner = "draw"
                 self.win_reason = "exact_draw"

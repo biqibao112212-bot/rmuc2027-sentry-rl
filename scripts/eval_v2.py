@@ -224,9 +224,9 @@ def eval_buyback_rationality(model: RecurrentMaskedActorCritic, device: torch.de
         return float(probs[1])
 
     return {
-        "rich_clutch_buyback_prob": _probe_buyback_prob(380.0, 520.0, "B_CENTRAL_BUFF", 0.90),
+        "rich_clutch_buyback_prob": _probe_buyback_prob(380.0, 650.0, "B_CENTRAL_BUFF", 0.90),
         "poor_early_buyback_prob": _probe_buyback_prob(55.0, 140.0, "R_FORTRESS", 0.15),
-        "accel_supply_buyback_prob": _probe_buyback_prob(220.0, 260.0, "R_SUPPLY", 0.50),
+        "accel_supply_buyback_prob": _probe_buyback_prob(220.0, 380.0, "R_SUPPLY", 0.50),
     }
 
 

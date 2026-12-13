@@ -114,3 +114,66 @@ def test_mission_queue_handoff_to_rl():
             break
     assert ctrl.handoff_time_s is not None
     assert len(ctrl.completed_log) >= 1
+
+
+def test_true_self_play_enemy_sentry_execution_and_ego_mirroring(tmp_path):
+    """Regression: Enemy RL Sentry in Self-Play MUST NOT be overwritten by TeamDirector AND must mirror node indices!"""
+    from sentry_sim.gym_env import FIRE_INTENTS, STANCES
+    from sentry_sim.rl.self_play import HistoricalSentryOpponent
+
+    env = SentryTacticsEnv(configs_dir=ROOT / "configs", include_stance=True, force_full_match=True)
+    obs, info = env.reset(seed=42)
+
+    # 1. Verify custom enemy override executes BEFORE _substep() and is NOT overwritten by Blue TeamDirector!
+    b_out_idx = env.engine.graph.node_by_id["B_OUTPOST"].idx
+    enh_def_idx = STANCES.index("enh_defense")
+    siege_idx = FIRE_INTENTS.index("siege")
+    env.set_enemy_sentry_policy(lambda eng: (b_out_idx, enh_def_idx, siege_idx, 0))
+    legal = np.flatnonzero(info["action_mask"])
+    env.step(np.array([int(legal[0]), 0, 0, 0], dtype=np.int64))
+    bs = env.engine.robots["blue_sentry"]
+    assert bs.target_node_idx == b_out_idx
+    assert bs.stance == "enh_defense"
+    assert bs.fire_intent == "siege"
+    assert bs.enh_defense_used_s > 0.5  # Proves enh_defense ACTUALLY ran inside _substep()!
+
+    # 2. Verify HistoricalSentryOpponent exact ego <-> world node mirroring for Blue team!
+    ac = RecurrentMaskedActorCritic(
+        obs_dim=env.obs_dim,
+        critic_dim=env.critic_dim,
+        num_nodes=env.num_nodes,
+        num_stances=env.num_stances,
+        num_intents=env.num_intents,
+        num_econ=env.num_econ,
+        hidden_dim=32,
+        include_stance=True,
+    )
+    ckpt_p = tmp_path / "snap.pt"
+    torch.save(
+        {
+            "arch": {
+                "obs_dim": env.obs_dim,
+                "critic_dim": env.critic_dim,
+                "num_nodes": env.num_nodes,
+                "num_stances": env.num_stances,
+                "num_intents": env.num_intents,
+                "num_econ": env.num_econ,
+                "hidden_dim": 32,
+                "include_stance": True,
+            },
+            "model_state_dict": ac.state_dict(),
+        },
+        ckpt_p,
+    )
+    opp = HistoricalSentryOpponent(ckpt_p, enemy_team="blue", device="cpu")
+    assert opp._from_ego_node(env.engine, env.engine.graph.node_by_id["R_SUPPLY"].idx) == env.engine.graph.node_by_id["B_SUPPLY"].idx
+    assert opp._from_ego_node(env.engine, env.engine.graph.node_by_id["R_BASE"].idx) == env.engine.graph.node_by_id["B_BASE"].idx
+    assert opp._to_ego_node(env.engine, env.engine.graph.node_by_id["B_OUTPOST"].idx) == env.engine.graph.node_by_id["R_OUTPOST"].idx
+    # Run 5 full mirror steps -> must produce valid Blue world node & stance without errors!
+    env.set_enemy_sentry_policy(opp)
+    for _ in range(5):
+        obs, _, done, _, info = env.step(np.array([int(legal[0]), 0, 0, 0], dtype=np.int64))
+        assert 0 <= env.engine.robots["blue_sentry"].target_node_idx < env.num_nodes
+        if done:
+            break
+

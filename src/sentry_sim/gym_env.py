@@ -69,16 +69,17 @@ class SentryTacticsEnv(gym.Env):
         else:
             self.action_space = spaces.Discrete(self.num_nodes)
 
-        # Actor POMDP observation layout (175 dims — strictly RMUC 2027 V1.0.0 referee + radar + self LOS):
+        # Actor POMDP observation layout (179 dims — strictly RMUC 2027 V1.0.0 referee + radar + self LOS):
         #   24 global referee, rune, fortress breach, & macro advantage indicators
         # + 7  radar quality, double-vuln, & dart counts (max 4 darts/team)
         # + 10 0x0208 team gold economy, Tech Core natural income, fortress reserve ammo, logistics lambda
         # + 12 territory states (4 official territories: 2 Outpost + 2 Base x 3)
         # + 28 own sentry state (weakened, finite ammo/500, stance CD/decay, 3x 15s enhanced budgets, OOC, fortress, 4x respawn)
+        # + 4  official Referee Infantry levels (2 friendly + 2 enemy infantry level / 10.0)
         # + 30 friendly teammates (3 x 10, from Referee 0x020B + 0x0003)
         # + 64 enemy POMDP beliefs (4 x 16: pos, vel, base dist/closing speed, conf, age, HP, caps)
-        # = 175 float32 features
-        self.obs_dim = 24 + 7 + 10 + 12 + 28 + 30 + 64
+        # = 179 float32 features
+        self.obs_dim = 24 + 7 + 10 + 12 + 28 + 4 + 30 + 64
         self.observation_space = spaces.Box(
             low=-2.5, high=2.5, shape=(self.obs_dim,), dtype=np.float32
         )
@@ -227,9 +228,12 @@ class SentryTacticsEnv(gym.Env):
             self._steps_since_target_change = 0
             self._last_node_action = node_idx
 
-        enemy_override = None
+        enemy_action_tuple = None
         if self._enemy_sentry_override_fn is not None:
-            enemy_override = self._enemy_sentry_override_fn(self.engine)
+            e_node, e_stance_i, e_intent_i, e_econ = self._enemy_sentry_override_fn(self.engine)
+            e_stance = STANCES[int(np.clip(e_stance_i, 0, self.num_stances - 1))]
+            e_intent = FIRE_INTENTS[int(np.clip(e_intent_i, 0, self.num_intents - 1))]
+            enemy_action_tuple = (int(e_node), e_stance, e_intent, int(e_econ))
 
         done, stats = self.engine.step(
             sentry_target_node_idx=node_idx,
@@ -237,17 +241,8 @@ class SentryTacticsEnv(gym.Env):
             sentry_fire_intent=intent,
             sentry_econ_cmd=econ_cmd,
             use_director_for_agent_sentry=False,
+            enemy_sentry_action=enemy_action_tuple,
         )
-        if enemy_override is not None:
-            e_node, e_stance, e_intent, e_econ = enemy_override
-            es = self.engine.robots[f"{self.enemy_team}_sentry"]
-            if e_econ == 1:
-                self.engine.execute_buyback(es)
-            elif e_econ == 2:
-                self.engine.execute_remote_heal(es)
-            es.target_node_idx = int(e_node)
-            self.engine.apply_sentry_stance(es, STANCES[int(np.clip(e_stance, 0, self.num_stances - 1))])
-            es.fire_intent = FIRE_INTENTS[int(np.clip(e_intent, 0, self.num_intents - 1))]
 
         reward = self._compute_reward(stats, done)
         obs = self._build_obs()
@@ -263,28 +258,30 @@ class SentryTacticsEnv(gym.Env):
         r += 0.55 * stats.get("territory_flipped_for_us", 0.0)
         r -= 0.45 * stats.get("territory_flipped_against_us", 0.0)
 
-        # 2. Combat, Survival & Weakened Cure
+        # 2. Combat, Survival & Weakened Cure (stronger survival incentive vs high-level infantry!)
         r += 0.0038 * stats.get("sentry_dmg_dealt", 0.0)
         r += 0.45 * stats.get("sentry_kills", 0.0)
-        r -= 0.0022 * stats.get("sentry_dmg_taken", 0.0)
-        r -= 0.55 * stats.get("sentry_died", 0.0)
+        r -= 0.0026 * stats.get("sentry_dmg_taken", 0.0)
+        r -= 0.78 * stats.get("sentry_died", 0.0)
         r += 0.45 * stats.get("sentry_cured_weakened", 0.0)
 
-        # Economic opportunity-cost shaping grounded in official shared gold & 4x respawn rules:
+        # Economic opportunity-cost shaping grounded in official V1.0.0 shared gold & 4x respawn rules:
         if stats.get("sentry_buyback", 0.0) > 0.0:
             own_ts = self.engine.teams[self.agent_team]
             s = self.engine.robots[f"{self.agent_team}_sentry"]
-            r -= 0.18
-            # Extra penalty if draining team gold below infantry 17mm resupply cushion
+            r -= 0.25
             inf_low = any(
-                self.engine.robots[f"{self.agent_team}_{sl}"].ammo < 60.0
+                self.engine.robots[f"{self.agent_team}_{sl}"].ammo < 70.0
                 for sl in ("infantry_1", "infantry_2")
             )
-            if own_ts.gold < 80.0 and inf_low:
+            # Strongly penalize draining team gold when infantry need 17mm resupply or early in match!
+            if own_ts.gold < 220.0 and inf_low:
+                r -= 0.85
+            if self.engine.t < 150.0 and own_ts.gold < 320.0:
                 r -= 0.45
-            # Extra penalty if buying back right next to OWN_SUPPLY or when base<2000 (4x free respawn!)
+            # Extra penalty if buying back right next to OWN_SUPPLY or when base<4000 (4x free respawn!)
             if self.engine.is_respawn_accelerated(s):
-                r -= 0.35
+                r -= 0.50
         r -= 0.12 * stats.get("sentry_remote_heal", 0.0)
 
         # 3. Proactive Base Defense & Early Radar Interception (scaled for official 10,000 HP base)
@@ -292,14 +289,16 @@ class SentryTacticsEnv(gym.Env):
         r += 0.0040 * stats.get("sentry_base_intercept_dmg", 0.0)
         r += 0.60 * stats.get("sentry_base_intercept_kill", 0.0)
 
-        # 4. Strategic Objectives: Outpost (1000 HP), Base (10000 HP), Fortress Breach, Tech Core Disrupt, Runes
+        # 4. Strategic Objectives: Outpost (1000 HP), Base (10000 HP), Tech Core Disrupt, Runes
+        # (No artificial fortress-breach shaping — 10k base rarely dies; control degree is primary per Sec 5.8!)
         r += 0.0035 * stats.get("sentry_outpost_dmg", 0.0)
         r += 1.25 * stats.get("sentry_outpost_destroyed", 0.0)
         r += 0.0012 * stats.get("enemy_base_dmg", 0.0)
-        r += 1.50 * stats.get("sentry_fortress_breach", 0.0)
+        r += 0.80 * stats.get("sentry_fortress_breach", 0.0)
         r += 0.80 * stats.get("sentry_disrupt_event", 0.0)
-        r += 1.50 * stats.get("sentry_rune_small", 0.0)
-        r += 2.50 * stats.get("sentry_rune_large", 0.0)
+        r += 0.22 * stats.get("sentry_rune_progress_delta", 0.0)
+        r += 2.40 * stats.get("sentry_rune_small", 0.0)
+        r += 3.80 * stats.get("sentry_rune_large", 0.0)
 
         # 5. Anti-oscillation penalty
         if stats.get("switched_target", 0.0) > 0.0 and self._steps_since_target_change == 0:
@@ -465,6 +464,16 @@ class SentryTacticsEnv(gym.Env):
                 1.0 if s.remote_heal_pending_s > 0.0 else 0.0,
                 1.0 if eng.is_fortress_active(self.agent_team) else 0.0,
                 1.0 if eng.is_respawn_accelerated(s) else 0.0,
+            ]
+        )
+
+        # 5b. Official Referee Infantry Levels (4 dims: 2 friendly + 2 enemy infantry level / 10.0)
+        feats.extend(
+            [
+                eng.robots[f"{self.agent_team}_infantry_1"].level / 10.0,
+                eng.robots[f"{self.agent_team}_infantry_2"].level / 10.0,
+                eng.robots[f"{self.enemy_team}_infantry_1"].level / 10.0,
+                eng.robots[f"{self.enemy_team}_infantry_2"].level / 10.0,
             ]
         )
 

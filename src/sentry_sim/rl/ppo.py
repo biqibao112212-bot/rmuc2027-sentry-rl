@@ -49,6 +49,7 @@ class PPOConfig:
     self_play_prob: float = 0.60
     self_play_save_interval_steps: int = 200_000
     self_play_pool_max: int = 8
+    use_pfsp: bool = False  # Prioritized Fictitious Self-Play: prioritize toughest historical opponents!
     save_dir: str = "checkpoints/v4_economy_selfplay"
 
 
@@ -101,7 +102,21 @@ class RecurrentMaskedPPOTrainer:
         self.recent_ctrl_diffs: deque[float] = deque(maxlen=100)
         self.metrics_path = self.save_dir / "train_metrics.jsonl"
         self._sp_pool: List[str] = []
+        self._sp_opp_wins: Dict[str, deque[float]] = {}
         self._next_sp_save_step: int = cfg.self_play_start_step if cfg.self_play_start_step > 0 else 10**12
+
+    def _compute_pfsp_weights(self) -> Optional[List[float]]:
+        """Prioritized Fictitious Self-Play: p_i proportional to (1 - winrate_i)^2 + 0.08."""
+        if not self.cfg.use_pfsp or not self._sp_pool:
+            return None
+        weights = []
+        for idx, p in enumerate(self._sp_pool):
+            hist = self._sp_opp_wins.get(p)
+            wr = float(np.mean(hist)) if (hist and len(hist) >= 3) else 0.45
+            # Slight recency boost for newest snapshot + quadratic focus on toughest opponents
+            recency = 1.25 if idx == len(self._sp_pool) - 1 else 1.0
+            weights.append(((1.0 - wr) ** 2 + 0.08) * recency)
+        return weights
 
     def save_checkpoint(self, filename: str, extra: Optional[dict] = None) -> Path:
         path = self.save_dir / filename
@@ -254,6 +269,11 @@ class RecurrentMaskedPPOTrainer:
                         self.recent_returns.append(s["return"])
                         self.recent_wins.append(s["won"])
                         self.recent_ctrl_diffs.append(s["ctrl_diff"])
+                        oid = s.get("opp_id")
+                        if oid is not None:
+                            if oid not in self._sp_opp_wins:
+                                self._sp_opp_wins[oid] = deque(maxlen=40)
+                            self._sp_opp_wins[oid].append(float(s["won"]))
 
                 # --- GAE ---
                 with torch.no_grad():
@@ -385,7 +405,7 @@ class RecurrentMaskedPPOTrainer:
                         self.best_eval_winrate = last_eval["eval_winrate"]
                         self.save_checkpoint("best.pt", extra=last_eval)
 
-                # --- Winrate-Gated Historical Self-Play Pool Update ---
+                # --- Winrate-Gated Historical Self-Play Pool Update (+ PFSP weight refresh) ---
                 if (
                     cfg.self_play_start_step > 0
                     and self.global_step >= self._next_sp_save_step
@@ -394,14 +414,20 @@ class RecurrentMaskedPPOTrainer:
                     snap_path = self.save_checkpoint(f"self_play_pool/snap_{self.global_step}.pt")
                     self._sp_pool.append(str(snap_path))
                     if len(self._sp_pool) > cfg.self_play_pool_max:
-                        self._sp_pool.pop(0)
-                    self.vec_env.set_opponent_pool(self._sp_pool, cfg.self_play_prob)
+                        evicted = self._sp_pool.pop(0)
+                        self._sp_opp_wins.pop(evicted, None)
+                    pfsp_w = self._compute_pfsp_weights()
+                    self.vec_env.set_opponent_pool(self._sp_pool, cfg.self_play_prob, pfsp_w)
                     self._next_sp_save_step = self.global_step + cfg.self_play_save_interval_steps
+                    mode_lbl = "PFSP" if cfg.use_pfsp else "Uniform"
                     print(
-                        f"  *** SELF-PLAY POOL UPDATED @ step={self.global_step:,} | "
+                        f"  *** SELF-PLAY POOL UPDATED ({mode_lbl}) @ step={self.global_step:,} | "
                         f"pool_size={len(self._sp_pool)} | best_eval={self.best_eval_winrate*100:.0f}%",
                         flush=True,
                     )
+                elif cfg.use_pfsp and self._sp_pool and update % cfg.eval_interval_updates == 0:
+                    pfsp_w = self._compute_pfsp_weights()
+                    self.vec_env.set_opponent_pool(self._sp_pool, cfg.self_play_prob, pfsp_w)
 
         finally:
             self.vec_env.close()

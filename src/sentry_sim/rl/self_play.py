@@ -39,6 +39,20 @@ class HistoricalSentryOpponent:
             return x / w, y / h
         return (w - x) / w, (h - y) / h
 
+    def _to_ego_node(self, eng: RMUC2027Engine, world_idx: int) -> int:
+        """Map world node index into Red-centric ego node index (0..half-1 = own half, half..N-1 = enemy half)."""
+        if self.enemy_team == "red":
+            return world_idx
+        n = eng.graph.num_nodes
+        return (world_idx + (n // 2)) % n
+
+    def _from_ego_node(self, eng: RMUC2027Engine, ego_idx: int) -> int:
+        """Map Red-centric ego node index back into world node index for Blue team."""
+        if self.enemy_team == "red":
+            return ego_idx
+        n = eng.graph.num_nodes
+        return (ego_idx + (n // 2)) % n
+
     def _build_enemy_obs(self, eng: RMUC2027Engine) -> np.ndarray:
         own_ts = eng.teams[self.enemy_team]
         opp_ts = eng.teams[self.opp_of_enemy]
@@ -135,7 +149,8 @@ class HistoricalSentryOpponent:
                 min(1.5, s.ammo / 500.0),
                 1.0 if s.alive else 0.0, 1.0 if s.weakened else 0.0, 1.0 if es.weakened else 0.0,
                 1.0 if s.is_moving else 0.0, 1.0 if s.crossing_buff_timer_s > 0.0 else 0.0,
-                s.current_node_idx / max(1, n_nodes - 1), s.target_node_idx / max(1, n_nodes - 1),
+                self._to_ego_node(eng, s.current_node_idx) / max(1, n_nodes - 1),
+                self._to_ego_node(eng, s.target_node_idx) / max(1, n_nodes - 1),
                 st_norm, in_norm, max(0.0, min(1.0, s.rune_attempt_progress_s / 6.5)), 0.5,
                 min(1.0, s.stance_switch_cd_s / max(1.0, cd_max)),
                 max(0.0, 1.0 - s.stance_mobile_used_s / max(1.0, decay_t)),
@@ -148,6 +163,14 @@ class HistoricalSentryOpponent:
                 1.0 if s.remote_heal_pending_s > 0.0 else 0.0,
                 1.0 if eng.is_fortress_active(self.enemy_team) else 0.0,
                 1.0 if eng.is_respawn_accelerated(s) else 0.0,
+            ]
+        )
+        feats.extend(
+            [
+                eng.robots[f"{self.enemy_team}_infantry_1"].level / 10.0,
+                eng.robots[f"{self.enemy_team}_infantry_2"].level / 10.0,
+                eng.robots[f"{self.opp_of_enemy}_infantry_1"].level / 10.0,
+                eng.robots[f"{self.opp_of_enemy}_infantry_2"].level / 10.0,
             ]
         )
 
@@ -178,16 +201,36 @@ class HistoricalSentryOpponent:
         node_logits, stance_logits, intent_logits, econ_logits, self.h_a = self.model.forward_actor_step(obs_t, self.h_a)
         s = eng.robots[f"{self.enemy_team}_sentry"]
         if s.alive and s.weakened:
-            node_idx = eng.graph.resolve_anchor(self.enemy_team, "OWN_SUPPLY")
+            # Official Sec 5.3.2: pick best valid Weakened cure node in ego frame, then map to world index
+            own_ts = eng.teams[self.enemy_team]
+            own_terr = eng.territories.get(f"{self.enemy_team}_outpost_territory")
+            valid_world = [
+                eng.graph.resolve_anchor(self.enemy_team, "OWN_SUPPLY"),
+                eng.graph.resolve_anchor(self.enemy_team, "OWN_BASE"),
+            ]
+            if (own_ts.outpost_alive and own_ts.outpost_owner == self.enemy_team) or (
+                own_terr is not None and own_terr.controller == self.enemy_team and own_terr.status == "full_control"
+            ):
+                valid_world.append(eng.graph.resolve_anchor(self.enemy_team, "OWN_OUTPOST"))
+            valid_ego = {self._to_ego_node(eng, w) for w in valid_world}
+            wmask = torch.tensor([[i in valid_ego for i in range(eng.graph.num_nodes)]], dtype=torch.bool, device=self.device)
+            masked_n = self.model._mask_logits(node_logits, wmask)
+            ego_idx = int(torch.distributions.Categorical(logits=masked_n).sample().item())
+            node_idx = self._from_ego_node(eng, ego_idx)
         else:
             src_idx = s.current_node_idx
             rmask = torch.tensor(
-                [[n.idx == src_idx or math.isfinite(eng.graph.shortest_cost(src_idx, n.idx, s.capabilities)) for n in eng.graph.nodes]],
+                [[
+                    self._from_ego_node(eng, ego_i) == src_idx
+                    or math.isfinite(eng.graph.shortest_cost(src_idx, self._from_ego_node(eng, ego_i), s.capabilities))
+                    for ego_i in range(eng.graph.num_nodes)
+                ]],
                 dtype=torch.bool,
                 device=self.device,
             )
             masked_n = self.model._mask_logits(node_logits, rmask)
-            node_idx = int(torch.distributions.Categorical(logits=masked_n).sample().item())
+            ego_idx = int(torch.distributions.Categorical(logits=masked_n).sample().item())
+            node_idx = self._from_ego_node(eng, ego_idx)
         stance_idx = int(torch.distributions.Categorical(logits=stance_logits).sample().item()) if stance_logits is not None else 0
         intent_idx = int(torch.distributions.Categorical(logits=intent_logits).sample().item()) if intent_logits is not None else 0
         econ_idx = 0

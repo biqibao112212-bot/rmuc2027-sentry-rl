@@ -33,6 +33,14 @@ class RobotState:
     # Combat & survival stats
     max_hp: float = 250.0
     hp: float = 250.0
+    level: int = 1               # Official Sec 5.5: Infantry Lv.1..10 (Sentry=1)
+    xp: float = 0.0
+    chassis_priority: str = "hp_priority"     # "hp_priority" or "power_priority" (Table 5-17)
+    shooter_priority: str = "cooling_priority"  # "cooling_priority" or "burst_priority" (Table 5-18)
+    base_speed_scale: float = 1.0
+    base_dps_scale: float = 1.0
+    chassis_hp_mult: float = 1.0
+    chassis_spd_mult: float = 1.0
     ammo_max: float = 240.0
     ammo: float = 240.0
     speed_mps: float = 2.5
@@ -162,6 +170,7 @@ class TeamState:
     rune_def_mult: float = 1.0
     rune_def_bonus: float = 0.0
     rune_cooling_mult: float = 1.0
+    small_rune_bonus_xp_remaining: float = 0.0
     rune_skill: float = 0.65
 
     # Dart System (max 4 darts total per match)

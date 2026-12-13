@@ -37,14 +37,18 @@ def _worker_loop(
     rng = np.random.default_rng(seed + 1337)
 
     pool_paths: List[str] = []
+    pool_weights: Optional[np.ndarray] = None
     self_play_prob: float = 0.0
     opp_cache: Dict[str, object] = {}
+    active_opp_id: Optional[str] = None
     torch_threads_pinned = False
 
     def _assign_episode_opponent() -> None:
-        nonlocal torch_threads_pinned
+        nonlocal torch_threads_pinned, active_opp_id
         if pool_paths and rng.random() < self_play_prob:
-            if len(pool_paths) > 1 and rng.random() < 0.50:
+            if pool_weights is not None and len(pool_weights) == len(pool_paths):
+                chosen = pool_paths[int(rng.choice(len(pool_paths), p=pool_weights))]
+            elif len(pool_paths) > 1 and rng.random() < 0.50:
                 chosen = pool_paths[-1]
             else:
                 chosen = pool_paths[int(rng.integers(0, len(pool_paths)))]
@@ -55,14 +59,16 @@ def _worker_loop(
                     torch_threads_pinned = True
                 from sentry_sim.rl.self_play import HistoricalSentryOpponent
 
-                if len(opp_cache) >= 4:
+                if len(opp_cache) >= 5:
                     oldest_key = next(iter(opp_cache))
                     del opp_cache[oldest_key]
                 opp_cache[chosen] = HistoricalSentryOpponent(chosen, enemy_team=enemy_team, device="cpu")
             opp_fn = opp_cache[chosen]
             opp_fn.reset_hidden()
+            active_opp_id = chosen
             env.set_enemy_sentry_policy(opp_fn)
         else:
+            active_opp_id = None
             env.set_enemy_sentry_policy(None)
 
     ep_ret = 0.0
@@ -72,7 +78,12 @@ def _worker_loop(
         while True:
             cmd, data = remote.recv()
             if cmd == "set_opponent_pool":
-                pool_paths, self_play_prob = data
+                pool_paths, self_play_prob, raw_w = data
+                if raw_w is not None and len(raw_w) == len(pool_paths) and sum(raw_w) > 0:
+                    w_arr = np.asarray(raw_w, dtype=np.float64)
+                    pool_weights = w_arr / w_arr.sum()
+                else:
+                    pool_weights = None
                 valid = set(pool_paths)
                 for k in list(opp_cache.keys()):
                     if k not in valid:
@@ -101,6 +112,7 @@ def _worker_loop(
                         "deaths": info["sentry_deaths"],
                         "buybacks": info["sentry_buybacks"],
                         "special_edges": info["sentry_special_edges"],
+                        "opp_id": active_opp_id,
                     }
                     _assign_episode_opponent()
                     obs, info = env.reset()
@@ -167,9 +179,15 @@ class SubprocSentryVecEnv:
         self.num_econ = probe.num_econ
         self.include_stance = include_stance
 
-    def set_opponent_pool(self, pool_paths: List[str], self_play_prob: float) -> None:
+    def set_opponent_pool(
+        self,
+        pool_paths: List[str],
+        self_play_prob: float,
+        pool_weights: Optional[List[float]] = None,
+    ) -> None:
+        w_send = list(pool_weights) if pool_weights is not None else None
         for r in self.remotes:
-            r.send(("set_opponent_pool", (list(pool_paths), float(self_play_prob))))
+            r.send(("set_opponent_pool", (list(pool_paths), float(self_play_prob), w_send)))
         for r in self.remotes:
             r.recv()
 
