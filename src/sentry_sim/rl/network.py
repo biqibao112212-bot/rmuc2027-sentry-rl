@@ -59,6 +59,9 @@ class RecurrentMaskedActorCritic(nn.Module):
         )
         self.actor_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=False)
         self.node_head = _ortho_init(nn.Linear(hidden_dim, num_nodes), gain=0.01)
+        # Training-only Auxiliary Supervised Head on Actor GRU hidden state (stripped on ONNX export -> 0 deploy cost!):
+        # Predicts [aim_hit_rate_diff, own_fault_active, opp_fault_active, radar_anomaly_active] from pure legal obs!
+        self.aux_head = _ortho_init(nn.Linear(hidden_dim, 4), gain=0.5)
         if include_stance:
             self.stance_head = _ortho_init(nn.Linear(hidden_dim, num_stances), gain=0.01)
             self.intent_head = _ortho_init(nn.Linear(hidden_dim, num_intents), gain=0.01)
@@ -192,7 +195,8 @@ class RecurrentMaskedActorCritic(nn.Module):
         dones_seq: torch.Tensor,
         h_a0: torch.Tensor,
         h_c0: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return_aux: bool = False,
+    ):
         enc_a = self.actor_enc(obs_seq)
         gru_a, _ = self._run_gru_seq(self.actor_gru, enc_a, h_a0, dones_seq)
 
@@ -225,6 +229,9 @@ class RecurrentMaskedActorCritic(nn.Module):
         gru_c, _ = self._run_gru_seq(self.critic_gru, enc_c, h_c0, dones_seq)
         values = self.value_head(gru_c).squeeze(-1)
 
+        if return_aux:
+            aux_preds = self.aux_head(gru_a)
+            return logp, entropy, values, aux_preds
         return logp, entropy, values
 
 

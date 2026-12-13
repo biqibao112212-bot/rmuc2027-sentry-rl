@@ -24,26 +24,33 @@ OFFENSIVE_ANCHORS = (
     "ENEMY_CENTRAL_BUFF",
     "OWN_CENTRAL_BUFF",
     "ENEMY_OUTPOST",
-    "ENEMY_HIGHWAY_MID",
-    "ENEMY_CENTRAL_EDGE",
-    "ENEMY_RING_HIGHLAND",
+    "ENEMY_FORTRESS",
+    "ENEMY_NEAR_EXIT",
+    "ENEMY_TUNNEL",
+    "ENEMY_TRAPEZOID_EXIT",
+    "ENEMY_HW_SOUTH",
+    "ENEMY_HW_NORTH",
+    "ENEMY_CENTRAL_FOOT",
     "ENEMY_BASE",
     "ENEMY_ASSEMBLY",
 )
 DEFENSIVE_ANCHORS = (
     "OWN_BASE",
-    "OWN_HIGHWAY_BACK",
+    "OWN_FORTRESS",
     "OWN_OUTPOST",
     "OWN_TRAPEZOID",
-    "OWN_RING_HIGHLAND",
-    "OWN_HIGHWAY_MID",
+    "OWN_TRAPEZOID_EXIT",
+    "OWN_HW_SOUTH",
+    "OWN_HW_NORTH",
+    "OWN_CENTRAL_FOOT",
     "OWN_CENTRAL_BUFF",
 )
 STAGING_ANCHORS = (
-    "OWN_HIGHWAY_MID",
-    "OWN_CENTRAL_SLOPE",
-    "OWN_CENTRAL_EDGE",
+    "OWN_CENTRAL_FOOT",
+    "OWN_CENTRAL_RAMP",
+    "OWN_NEAR_EXIT",
     "OWN_TUNNEL",
+    "OWN_HW_SOUTH",
     "OWN_OUTPOST",
 )
 
@@ -85,7 +92,18 @@ class TeamDirector:
         self._proc_counter += 1
         style = str(
             self.rng.choice(
-                ["split_chaos", "synced_rush", "fortress_sneak", "heavy_push", "defensive_web", "rune_contest"]
+                [
+                    "split_chaos",
+                    "synced_rush",
+                    "fortress_sneak",
+                    "heavy_push",
+                    "defensive_web",
+                    "rune_contest",
+                    "tunnel_pincer",
+                    "vantage_overwatch",
+                    "base_race_cheese",
+                    "xp_turtle_scale",
+                ]
             )
         )
         name = f"proc_{style}_{self._proc_counter % 100}"
@@ -94,17 +112,37 @@ class TeamDirector:
 
         # Heavy role
         heavy_roll = self.rng.random()
-        if heavy_roll < 0.35:
-            assignments["heavy"] = {"role": "tech_core_or_siege", "target": str(self.rng.choice(["OWN_CENTRAL_EDGE", "OWN_HIGHWAY_MID"])), "fallback": "OWN_ASSEMBLY"}
-        elif heavy_roll < 0.70:
+        if style == "xp_turtle_scale" or heavy_roll < 0.35:
+            assignments["heavy"] = {"role": "tech_core_or_siege", "target": str(self.rng.choice(["OWN_CENTRAL_FOOT", "OWN_FORTRESS"])), "fallback": "OWN_ASSEMBLY"}
+        elif heavy_roll < 0.72:
             tgt = "ENEMY_OUTPOST" if enemy_outpost_alive else "ENEMY_BASE"
-            vant = str(self.rng.choice(["OWN_CENTRAL_SLOPE", "ENEMY_HIGHWAY_MID", "OWN_CENTRAL_EDGE"]))
+            vant = str(self.rng.choice(["OWN_CENTRAL_RAMP", "ENEMY_HW_SOUTH", "OWN_CENTRAL_FOOT"]))
             assignments["heavy"] = {"role": "siege", "target": tgt, "vantage": vant}
         else:
             assignments["heavy"] = {"role": "hold", "target": str(self.rng.choice(DEFENSIVE_ANCHORS))}
 
         # Infantry 1 & 2 + Sentry roles
-        if style == "synced_rush":
+        if style == "tunnel_pincer":
+            # Dual infantry exploit 2027 Far-Highland [5] + Near-Highland [6] tunnels simultaneously!
+            assignments["infantry_1"] = {"role": "flank", "target": "ENEMY_OUTPOST", "via": "OWN_TUNNEL"}
+            assignments["infantry_2"] = {"role": "flank", "target": "ENEMY_FORTRESS", "via": "OWN_NEAR_EXIT"}
+            assignments["sentry"] = {"role": "contest_territory", "target": str(self.rng.choice(["OWN_CENTRAL_BUFF", "ENEMY_CENTRAL_BUFF"]))}
+        elif style == "vantage_overwatch":
+            # Claim 2027 High Vantage Point (50% def, leg/hybrid auto-fallback to trapezoid if wheel)
+            assignments["infantry_1"] = {"role": "vantage_hold", "target": "OWN_VANTAGE", "fallback": "OWN_TRAPEZOID"}
+            assignments["infantry_2"] = {"role": "contest_territory", "target": "ENEMY_CENTRAL_BUFF"}
+            assignments["sentry"] = {"role": "push", "target": "OWN_CENTRAL_BUFF"}
+        elif style == "base_race_cheese":
+            # Extreme all-in tunnel base-race: ignore mid, hit outpost/fortress/base!
+            assignments["infantry_1"] = {"role": "fortress_breach", "target": "ENEMY_FORTRESS", "via": "OWN_TUNNEL"}
+            assignments["infantry_2"] = {"role": "siege", "target": "ENEMY_BASE" if not enemy_outpost_alive else "ENEMY_OUTPOST", "vantage": "ENEMY_NEAR_EXIT"}
+            assignments["sentry"] = {"role": "push", "target": "ENEMY_BASE"}
+        elif style == "xp_turtle_scale":
+            # Turtle around Fortress/Outpost to scale Infantry XP safely to Lv.7-10
+            assignments["infantry_1"] = {"role": "hold", "target": "OWN_FORTRESS"}
+            assignments["infantry_2"] = {"role": "hold", "target": "OWN_OUTPOST"}
+            assignments["sentry"] = {"role": "hold", "target": "OWN_CENTRAL_BUFF"}
+        elif style == "synced_rush":
             members = list(self.rng.choice(["infantry_1", "infantry_2", "heavy"], size=2, replace=False))
             staging = str(self.rng.choice(STAGING_ANCHORS))
             rush_tgt = str(self.rng.choice(OFFENSIVE_ANCHORS))
@@ -505,16 +543,31 @@ class TeamDirector:
                 safe_anchor = "OWN_BASE" if not team_state.outpost_alive else "OWN_RING_HIGHLAND"
                 return (self.graph.resolve_anchor(self.team, safe_anchor), "defense", "combat")
 
-        # 2. Anti-Camping Coordinated Counterplay (central highland OR passive outpost camping)
+        # 2. Anti-Camping & Dynamic Counter-Sentry AI (Lv.6+ Sentry-Hunter + Deep Pinch + Opposite-Lane Punish)
         opp_sentry = robots.get(f"{self.enemy_team}_sentry")
         if opp_sentry is not None and opp_sentry.alive and not opp_sentry.weakened:
             opp_node = self.graph.nodes[opp_sentry.current_node_idx]
+            mid_x = self.graph.symmetry_center[0]
+            opp_deep_in_our_half = (opp_sentry.x < mid_x - 2.0) if self.team == "red" else (opp_sentry.x > mid_x + 2.0)
+
+            # 2a. High-Level Infantry (Lv.6+) actively hunts enemy Sentry 1v1 or in pair!
+            if r.robot_class == "infantry" and r.level >= 6 and (r.hp / r.max_hp) > 0.60:
+                if math.isfinite(self.graph.shortest_cost(r.current_node_idx, opp_node.idx, r.capabilities)):
+                    if self.rng.random() < 0.35:
+                        return (opp_node.idx, "attack", "combat")
+
+            # 2b. 2-Bot Pinch when enemy Sentry overextends deep into our half!
+            if opp_deep_in_our_half and slot in ("infantry_1", "infantry_2") and (r.hp / r.max_hp) > 0.55:
+                if math.isfinite(self.graph.shortest_cost(r.current_node_idx, opp_node.idx, r.capabilities)):
+                    if self.rng.random() < 0.32:
+                        return (opp_node.idx, "attack", "combat")
+
+            # 2c. Anti-Central-Highland / Anti-Outpost camping counterplay
             if "central_highland" in opp_node.tags and slot in ("infantry_1", "infantry_2"):
                 if (r.hp / r.max_hp) > 0.65 and self.rng.random() < 0.28:
-                    flank_anchor = "OWN_CENTRAL_EDGE" if slot == "infantry_1" else "OWN_CENTRAL_SLOPE"
+                    flank_anchor = "OWN_CENTRAL_FOOT" if slot == "infantry_1" else "OWN_CENTRAL_RAMP"
                     return (self.graph.resolve_anchor(self.team, flank_anchor), "attack", "combat")
             if opp_node.idx == self.graph.resolve_anchor(self.team, "ENEMY_OUTPOST") and slot == "infantry_2":
-                # If enemy sentry camps its own outpost, punish by taking central highland or flanking fortress!
                 if (r.hp / r.max_hp) > 0.65 and self.rng.random() < 0.25:
                     punish = "OWN_CENTRAL_BUFF" if self.rng.random() < 0.6 else "ENEMY_CENTRAL_BUFF"
                     return (self.graph.resolve_anchor(self.team, punish), "mobile", "combat")
@@ -559,6 +612,11 @@ class TeamDirector:
         rune_unclaimed: bool,
     ) -> int:
         own_assembly = self.graph.resolve_anchor(self.team, "OWN_ASSEMBLY")
+
+        if role == "vantage_hold":
+            if "JUMP_HIGHLAND" in r.capabilities:
+                return self.graph.resolve_anchor(self.team, "OWN_VANTAGE")
+            return self.graph.resolve_anchor(self.team, spec.get("fallback", "OWN_TRAPEZOID"))
 
         if role == "tech_core":
             can_next = team_state.tech_core_level < team_state.tech_core_cap_level and not (team_state.tech_core_level == 3 and team_state.tech_core_lv4_failed)

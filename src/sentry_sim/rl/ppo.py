@@ -323,7 +323,7 @@ class RecurrentMaskedPPOTrainer:
                     for start in range(0, total_chunks, mb_chunks):
                         mb_t = torch.as_tensor(chunk_indices[start : start + mb_chunks], dtype=torch.long, device=self.device)
 
-                        new_logp, entropy, new_val = self.model.evaluate_sequences(
+                        new_logp, entropy, new_val, aux_preds = self.model.evaluate_sequences(
                             c_obs[:, mb_t],
                             c_crit[:, mb_t],
                             c_mask[:, mb_t],
@@ -332,6 +332,7 @@ class RecurrentMaskedPPOTrainer:
                             c_done[:, mb_t],
                             c_ha0[mb_t].unsqueeze(0),
                             c_hc0[mb_t].unsqueeze(0),
+                            return_aux=True,
                         )
 
                         ratio = (new_logp - c_logp[:, mb_t]).exp()
@@ -348,8 +349,27 @@ class RecurrentMaskedPPOTrainer:
                         v_clipped = mb_old_val + torch.clamp(new_val - mb_old_val, -cfg.clip_coef, cfg.clip_coef)
                         v_loss = 0.5 * torch.max((new_val - mb_ret) ** 2, (v_clipped - mb_ret) ** 2).mean()
 
+                        # Training-only Auxiliary GRU Supervision (0 ONNX deploy overhead!):
+                        # Extract privileged ground-truth targets from c_crit: [aim_diff, own_fault, opp_fault, radar_anomaly]
+                        p0 = self.vec_env.obs_dim + 40
+                        mb_crit = c_crit[:, mb_t]
+                        if mb_crit.shape[-1] >= p0 + 13:
+                            t_aim_diff = mb_crit[..., p0] - mb_crit[..., p0 + 1]
+                            t_own_fault = (mb_crit[..., p0 + 10] > 0.05).float()
+                            t_opp_fault = (mb_crit[..., p0 + 11] > 0.05).float()
+                            t_rad_anom = ((mb_crit[..., p0 + 8] > 0.5) | (mb_crit[..., p0 + 12] > 0.5)).float()
+                            aux_mse = nn.functional.mse_loss(aux_preds[..., 0], t_aim_diff)
+                            aux_bce = (
+                                nn.functional.binary_cross_entropy_with_logits(aux_preds[..., 1], t_own_fault)
+                                + nn.functional.binary_cross_entropy_with_logits(aux_preds[..., 2], t_opp_fault)
+                                + nn.functional.binary_cross_entropy_with_logits(aux_preds[..., 3], t_rad_anom)
+                            ) / 3.0
+                            aux_loss = 0.25 * (aux_mse + 0.5 * aux_bce)
+                        else:
+                            aux_loss = 0.0
+
                         ent_loss = entropy.mean()
-                        loss = pg_loss + cfg.vf_coef * v_loss - ent_now * ent_loss
+                        loss = pg_loss + cfg.vf_coef * v_loss - ent_now * ent_loss + aux_loss
 
                         self.optimizer.zero_grad()
                         loss.backward()

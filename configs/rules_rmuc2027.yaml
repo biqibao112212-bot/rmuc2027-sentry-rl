@@ -256,9 +256,11 @@ robot_classes:
   sentry:
     label: "自动哨兵"
     max_hp: 400.0                   # Official Table 3-6: 400 HP, 260 heat, 30/s cooling, 100W
-    speed_mps: 2.40
-    ammo_max: 500.0                 # Own physical hopper (free, user confirmed; 300 init + periodic free supply)
-    ammo_budget_range: [350.0, 650.0]
+    speed_mps: 2.45
+    ammo_max: 500.0                 # Physical hopper cap
+    ammo_budget_range: [450.0, 650.0]
+    initial_free_ammo: 300.0        # Official Table 3-6: 300 free preloaded allowable ammo at match start
+    supply_free_ammo_per_min: 100.0 # Official Sec 5.4.2 (p.78): +100 free ammo/min claimable at OWN_SUPPLY (accumulates!)
     finite_match_ammo: true
     ammo_per_s: 3.2                 # Official 30 heat/s base cooling (~3 rds/s sustained in neutral, up to 3x in attack!)
     dps_robot: 54.0                 # Base 17mm sustained DPS (scales strongly with cooling/attack/enh_attack)
@@ -313,9 +315,10 @@ sentry_stance_rules:
 
 sentry_stances:
   mobile:
-    # Official Table 5-28 Mobile: 1.5x power (decayed 1.2x), +25% vuln, 1/3 cooling!
-    speed_mult: 1.22
-    speed_mult_decayed: 1.10
+    # Official Table 5-28 Mobile: 1.5x power (150W, decayed 120W), +25% vuln, 1/3 cooling!
+    speed_mult: 1.28
+    speed_mult_decayed: 1.12
+    uphill_mult: 1.00
     dps_mult: 0.42
     dps_mult_decayed: 0.42
     defense_bonus: 0.00
@@ -325,9 +328,10 @@ sentry_stances:
     enhanced: false
     base_stance: "mobile"
   attack:
-    # Official Table 5-28 Attack: 3x cooling (decayed 2x), 1/2 power, +25% vuln
-    speed_mult: 0.70
-    speed_mult_decayed: 0.70
+    # Official Table 5-28 Attack: 3x cooling (decayed 2x), 1/2 power (50W -> slow & uphill climb penalty!), +25% vuln
+    speed_mult: 0.56
+    speed_mult_decayed: 0.56
+    uphill_mult: 0.72
     dps_mult: 1.65
     dps_mult_decayed: 1.32
     defense_bonus: 0.00
@@ -337,9 +341,10 @@ sentry_stances:
     enhanced: false
     base_stance: "attack"
   defense:
-    # Official Table 5-28 Defense: 50% def (decayed 25%), 1/2 power, 1/3 cooling (post-multiplied!)
-    speed_mult: 0.70
-    speed_mult_decayed: 0.70
+    # Official Table 5-28 Defense: 50% def (decayed 25%), 1/2 power (50W), 1/3 cooling (post-multiplied!)
+    speed_mult: 0.56
+    speed_mult_decayed: 0.56
+    uphill_mult: 0.72
     dps_mult: 0.42
     dps_mult_decayed: 0.42
     defense_bonus: 0.50
@@ -349,9 +354,10 @@ sentry_stances:
     enhanced: false
     base_stance: "defense"
   enh_mobile:
-    # Official Table 5-28 Enhanced Mobile (15s cap): 200W power, +25% vuln, 1/3 cooling
-    speed_mult: 1.40
-    speed_mult_decayed: 1.40
+    # Official Table 5-28 Enhanced Mobile (15s cap): 200W sprint power (strong uphill torque!), +25% vuln, 1/3 cooling
+    speed_mult: 1.55
+    speed_mult_decayed: 1.55
+    uphill_mult: 1.10
     dps_mult: 0.42
     dps_mult_decayed: 0.42
     defense_bonus: 0.00
@@ -361,9 +367,10 @@ sentry_stances:
     enhanced: true
     base_stance: "mobile"
   enh_attack:
-    # Official Table 5-28 Enhanced Attack (15s cap): 0 heat infinite burst, 1/2 power, +25% vuln
-    speed_mult: 0.70
-    speed_mult_decayed: 0.70
+    # Official Table 5-28 Enhanced Attack (15s cap): 0 heat infinite burst, 1/2 power (50W), +25% vuln
+    speed_mult: 0.56
+    speed_mult_decayed: 0.56
+    uphill_mult: 0.72
     dps_mult: 2.35
     dps_mult_decayed: 2.35
     defense_bonus: 0.00
@@ -373,9 +380,10 @@ sentry_stances:
     enhanced: true
     base_stance: "attack"
   enh_defense:
-    # Official Table 5-28 Enhanced Defense (15s cap): 99% defense, 1/2 power, 1/3 cooling
-    speed_mult: 0.70
-    speed_mult_decayed: 0.70
+    # Official Table 5-28 Enhanced Defense (15s cap): 99% defense, 1/2 power (50W), 1/3 cooling
+    speed_mult: 0.56
+    speed_mult_decayed: 0.56
+    uphill_mult: 0.72
     dps_mult: 0.42
     dps_mult_decayed: 0.42
     defense_bonus: 0.99
@@ -491,5 +499,5 @@ domain_randomization:
   dps_scale: [0.75, 1.25]
   travel_jitter: [0.90, 1.18]
   assembly_time_scale: [0.6, 1.4]
-  ally_coop_rate_range: [0.25, 0.90]
+  ally_coop_rate_range: [0.15, 0.95]
   midgame_snapshot_prob: 0.45

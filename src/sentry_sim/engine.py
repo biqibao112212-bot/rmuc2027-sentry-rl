@@ -314,10 +314,12 @@ class RMUC2027Engine:
                 if rclass == "sentry":
                     if self.scenario.fixed_sentry_ammo is not None:
                         ammo_cap = float(self.scenario.fixed_sentry_ammo)
+                        init_ammo = ammo_cap
                     else:
-                        alo, ahi = rc.get("ammo_budget_range", [350.0, 650.0])
+                        alo, ahi = rc.get("ammo_budget_range", [450.0, 650.0])
                         ammo_cap = float(self.rng.uniform(float(alo), float(ahi)))
-                    init_ammo = ammo_cap
+                        # Official RMUC 2027 Table 3-6: 300 free preloaded allowable ammo at match start!
+                        init_ammo = min(ammo_cap, float(rc.get("initial_free_ammo", 300.0)))
                 else:
                     ammo_cap = float(rc["ammo_max"])
                     init_ammo = float(rc.get("initial_ammo", 0.0))
@@ -369,13 +371,13 @@ class RMUC2027Engine:
                     rob.hp = rob.max_hp
                 self.robots[rid] = rob
 
-        # 4. Initialize Team Directors (Curated + 45% Procedural Random Plays)
+        # 4. Initialize Team Directors (Curated + 70% Procedural Random & Counter-Sentry Plays)
         self.directors = {}
         for team in ("red", "blue"):
             tier = self.scenario.red_skill_tier if team == "red" else self.scenario.blue_skill_tier
             init_play = self.scenario.red_initial_play if team == "red" else self.scenario.blue_initial_play
             director = TeamDirector(
-                team, self.graph, self.playbooks_cfg, self.rng, skill_tier=tier, procedural_prob=0.45
+                team, self.graph, self.playbooks_cfg, self.rng, skill_tier=tier, procedural_prob=0.70
             )
             play_name = director.reset(init_play)
             self.teams[team].active_play = play_name
@@ -492,6 +494,7 @@ class RMUC2027Engine:
 
         ts = self.teams[r.team]
         total_xp = raw_xp
+        ts.team_inf_xp_rate_60s += total_xp / 60.0
         # Official Sec 5.6.3: Small Rune doubles infantry XP gain up to 1200 bonus XP per activation!
         if ts.rune_active_type == "small" and ts.rune_buff_timer_s > 0.0 and ts.small_rune_bonus_xp_remaining > 0.0:
             bonus = min(raw_xp, ts.small_rune_bonus_xp_remaining)
@@ -1134,12 +1137,32 @@ class RMUC2027Engine:
         aa_cfg = self.rules.get("auto_aim", {})
         jam_max = int(em_cfg.get("jam_wave_max_level", 3))
         jam_probs = em_cfg.get("jam_escalate_prob_per_s", {})
-        ema_decay = math.exp(-dt / 15.0)
+        decay_5s = math.exp(-dt / 5.0)
+        decay_15s = math.exp(-dt / 15.0)
+        decay_25s = math.exp(-dt / 25.0)
+        decay_60s = math.exp(-dt / 60.0)
+        decay_90s = math.exp(-dt / 90.0)
+        sentry_free_per_min = float(self.rules["robot_classes"]["sentry"].get("supply_free_ammo_per_min", 100.0))
 
         for team in ("red", "blue"):
             ts = self.teams[team]
             opp_ts = self.teams["blue" if team == "red" else "red"]
-            ts.team_hp_loss_ema *= ema_decay
+            ts.team_hp_loss_ema *= decay_15s
+            ts.team_hp_loss_ema_15s *= decay_15s
+            ts.team_hp_loss_ema_60s *= decay_60s
+            ts.team_ally_deaths_60s_ema *= decay_60s
+            ts.team_inf_xp_rate_60s *= decay_60s
+            if ts.radar_ghost_active_timer_s > 0.0:
+                ts.radar_ghost_active_timer_s = max(0.0, ts.radar_ghost_active_timer_s - dt)
+
+            # Official RMUC 2027 Sec 5.4.2 (p.78): every 60s, Sentry accrues +100 free allowable ammo claimable at OWN_SUPPLY
+            s_rob = self.robots.get(f"{team}_sentry")
+            if s_rob is not None and sentry_free_per_min > 0.0:
+                expected_grants = int(self.t // 60.0)
+                if expected_grants > s_rob.sentry_free_ammo_grants:
+                    delta_g = expected_grants - s_rob.sentry_free_ammo_grants
+                    s_rob.sentry_free_ammo_bank += delta_g * sentry_free_per_min
+                    s_rob.sentry_free_ammo_grants = expected_grants
 
             # Mid-match radar dropout trigger & decay
             if ts.radar_dropout_t >= 0.0 and self.t >= ts.radar_dropout_t:
@@ -1172,10 +1195,14 @@ class RMUC2027Engine:
                 hi_m = float(aa_cfg.get("adaptive_armor_max_mult", 1.18))
                 ts.adaptive_armor_mult = float(np.clip(raw_mult, lo_m, hi_m))
 
-        # Official Sec 5.1.5 mid-match robot faults + rolling 15s combat trade EMA decay
+        # Official Sec 5.1.5 mid-match robot faults + multi-scale legal EMA decay
         for r in self.robots.values():
-            r.dps_dealt_ema *= ema_decay
-            r.dps_taken_ema *= ema_decay
+            r.dps_dealt_ema *= decay_15s
+            r.dps_taken_ema *= decay_15s
+            r.dps_taken_ema_5s *= decay_5s
+            r.dps_taken_ema_25s *= decay_25s
+            r.dps_taken_ema_90s *= decay_90s
+            r.ammo_spent_ema_15s *= decay_15s
 
             if r.scheduled_fault_t >= 0.0 and self.t >= r.scheduled_fault_t:
                 r.fault_type = r.scheduled_fault_type
@@ -1514,9 +1541,16 @@ class RMUC2027Engine:
                         r.edge_progress = 0.0
                         r.edge_grants_buff = edge.grants_crossing_buff
                         r.edge_crossing_buff_type = edge.crossing_buff_type
+                        # Official Table 5-28 50W vs 150W/200W uphill climb physics for Sentry
+                        uphill_factor = 1.0
+                        u_n = self.graph.nodes[edge.u_idx]
+                        v_n = self.graph.nodes[edge.v_idx]
+                        if r.robot_class == "sentry" and not r.weakened and (v_n.z > u_n.z + 0.15):
+                            st_cfg = self.rules["sentry_stances"].get(r.stance, self.rules["sentry_stances"]["mobile"])
+                            uphill_factor = float(st_cfg.get("uphill_mult", 1.0))
                         r.edge_travel_time_s = max(
                             0.2,
-                            edge.distance_m / max(0.3, eff_speed * edge.speed_factor) + edge.penalty_s,
+                            edge.distance_m / max(0.3, eff_speed * edge.speed_factor * uphill_factor) + edge.penalty_s,
                         )
                         r.is_moving = True
                         r.rune_attempt_progress_s = 0.0
@@ -1652,6 +1686,12 @@ class RMUC2027Engine:
 
         if at_supply:
             r.hp = min(r.max_hp, r.hp + r.max_hp * supply_heal_frac * dt)
+            # Official Sec 5.4.2 (p.78): Sentry claims accumulated free +100/min ammo at OWN_SUPPLY (0 gold, capped by hopper!)
+            if r.robot_class == "sentry" and r.sentry_free_ammo_bank > 0.5 and r.ammo < r.ammo_max - 0.5:
+                claim = min(r.sentry_free_ammo_bank, r.ammo_max - r.ammo)
+                r.ammo += claim
+                r.sentry_free_ammo_bank -= claim
+                self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 在补给区免费领取 {claim:.0f} 发允许发弹量!")
             _purchase_ammo_with_team_gold(float(sr["ammo_per_s"]))
         elif at_outpost_buff:
             # Official Sec 5.3.1: Outpost heal = 50% of current Supply heal rate + non-remote ammo purchase!
@@ -1977,6 +2017,7 @@ class RMUC2027Engine:
                     ammo_cost -= rds_from_res
             if ammo_cost > 0.0:
                 r.ammo = max(0.0, r.ammo - ammo_cost)
+            r.ammo_spent_ema_15s += (r.ammo_per_s * dt) / 15.0
             r.time_since_combat_s = 0.0
 
             xp_cfg = self.rules.get("experience_system", {})
@@ -2018,10 +2059,17 @@ class RMUC2027Engine:
                     e.remote_heal_pending_s = 0.0
                     self.step_events.append(f"[{self.t:.0f}s] {e.robot_id} 受击导致远程回血失效 (金币不退)!")
                 r.damage_dealt_robots += dmg
-                # Legal rolling 15s combat trade efficiency EMA (own hit confirm + own 0x0206/0x0003 HP loss)
-                r.dps_dealt_ema += (dmg / max(1e-3, dt)) * (dt / 15.0)
-                e.dps_taken_ema += (dmg / max(1e-3, dt)) * (dt / 15.0)
-                self.teams[e.team].team_hp_loss_ema += (dmg / max(1e-3, dt)) * (dt / 15.0)
+                # Multi-scale legal telemetry (dps_dealt_ema strictly gated by Info Wave in Actor obs!)
+                dps_inst = dmg / max(1e-3, dt)
+                r.dps_dealt_ema += dps_inst * (dt / 15.0)
+                e.dps_taken_ema += dps_inst * (dt / 15.0)
+                e.dps_taken_ema_5s += dps_inst * (dt / 5.0)
+                e.dps_taken_ema_25s += dps_inst * (dt / 25.0)
+                e.dps_taken_ema_90s += dps_inst * (dt / 90.0)
+                ets_loss = self.teams[e.team]
+                ets_loss.team_hp_loss_ema += dps_inst * (dt / 15.0)
+                ets_loss.team_hp_loss_ema_15s += dps_inst * (dt / 15.0)
+                ets_loss.team_hp_loss_ema_60s += dps_inst * (dt / 60.0)
                 _award_damage_xp(dmg, float(xp_cfg.get("xp_per_robot_dmg", 4.0)))
 
                 if e.tech_core_progress_s > 0.0:
@@ -2124,6 +2172,8 @@ class RMUC2027Engine:
         sr = self.rules["supply_and_respawn"]
         victim.alive = False
         victim.deaths += 1
+        if victim.robot_class != "sentry":
+            self.teams[victim.team].team_ally_deaths_60s_ema += 1.0
         victim.tech_core_progress_s = 0.0
         victim.rune_attempt_progress_s = 0.0
         victim.remote_heal_pending_s = 0.0
@@ -2347,6 +2397,7 @@ class RMUC2027Engine:
                         gx = float(np.clip(own_base.x + self.rng.uniform(-2.0, 4.5) * (1.0 if team == "red" else -1.0), 0.5, self.graph.width_m - 0.5))
                         gy = float(np.clip(own_base.y + self.rng.uniform(-3.0, 3.0), 0.5, self.graph.height_m - 0.5))
                         ts.radar_last_packet_t = self.t
+                        ts.radar_ghost_active_timer_s = max(ts.radar_ghost_active_timer_s, 6.0)
                         queue.append((self.t + ts.radar_delay_s, ghost_rid, gx, gy, True))
 
             # Deliver ready delayed visual radar packets (unless radar dropped out mid-flight!)

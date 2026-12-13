@@ -51,15 +51,21 @@ class RobotState:
     attack_range_m: float = 7.5
     vision_range_m: float = 9.5
 
-    # Official Sec 5.1.5 mid-match hardware/module faults & legal trade EMA telemetry
+    # Official Sec 5.1.5 mid-match hardware/module faults & 100% legal multi-scale telemetry
     fault_type: str = "none"     # "none", "main_offline", "shooter_locked", "loc_offline"
     fault_timer_s: float = 0.0
     scheduled_fault_t: float = -1.0
     scheduled_fault_type: str = "none"
     scheduled_fault_dur_s: float = 0.0
     heavy_mech_damaged: bool = False  # Official p.89: Heavy collision with Tech Core permanently caps assembly!
-    dps_dealt_ema: float = 0.0
-    dps_taken_ema: float = 0.0
+    sentry_free_ammo_bank: float = 0.0  # Official Sec 5.4.2 (p.78): +100/min free ammo claimable at OWN_SUPPLY
+    sentry_free_ammo_grants: int = 0
+    dps_dealt_ema: float = 0.0          # STRICTLY Info-Wave gated in Actor obs (never leaked offline!)
+    dps_taken_ema: float = 0.0          # 15s alias kept for compat
+    dps_taken_ema_5s: float = 0.0       # Legal 0x0206/0x0201 short-term burst danger (5s)
+    dps_taken_ema_25s: float = 0.0      # Legal 0x0206/0x0201 single-skirmish intensity (25s)
+    dps_taken_ema_90s: float = 0.0      # Legal 0x0206/0x0201 multi-window match average (90s)
+    ammo_spent_ema_15s: float = 0.0     # Legal 0x0208 own firing expenditure rate (rds/s)
 
     # Status timers
     alive: bool = True
@@ -211,11 +217,16 @@ class TeamState:
     info_wave_last_t: float = -99.0
     jam_wave_level: int = 1
 
-    # Team-Correlated Auto-Aim Hit Rate & Sec 5.2 Adaptive Armor + Legal 0x0003 HP Loss EMA
+    # Team-Correlated Auto-Aim Hit Rate & Sec 5.2 Adaptive Armor + Legal 0x0003 Multi-Scale Telemetry
     team_hit_rate: float = 0.40
     adaptive_armor_mult: float = 1.0
     adaptive_armor_next_t: float = 60.0
     team_hp_loss_ema: float = 0.0
+    team_hp_loss_ema_15s: float = 0.0
+    team_hp_loss_ema_60s: float = 0.0
+    team_ally_deaths_60s_ema: float = 0.0
+    team_inf_xp_rate_60s: float = 0.0
+    radar_ghost_active_timer_s: float = 0.0  # Training-only ground-truth flag for Auxiliary Head!
 
     # Playbook tracking
     active_play: str = "dual_infantry_central_rush"

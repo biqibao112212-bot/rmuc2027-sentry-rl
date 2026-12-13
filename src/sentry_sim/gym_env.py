@@ -121,20 +121,33 @@ def build_sentry_obs(eng: RMUC2027Engine, team: str, steps_since_target_change: 
         ]
     )
 
-    # 2b. Legal Rolling 15s Combat Trade Efficiency Telemetry (4) — lets GRU infer auto-aim disadvantage!
+    # 2b. 100% Real-Robot Legal Multi-Time-Scale Combat & Team Attrition Telemetry (9)
+    #     - ZERO dps_dealt leak when Info Wave offline! Uses 5s/25s/90s own damage taken + spike ratio,
+    #       15s/60s own team HP loss & ally death rate (0x0003), own ammo expenditure (0x0208),
+    #       and official Table 5-14 own infantry XP growth rate!
     s = eng.robots[f"{team}_sentry"]
     es = eng.robots[f"{opp}_sentry"]
-    trade_ratio = (s.dps_dealt_ema - s.dps_taken_ema) / (s.dps_dealt_ema + s.dps_taken_ema + 15.0)
+    burst_spike = float(np.clip(s.dps_taken_ema_5s / (s.dps_taken_ema_90s + 12.0) / 3.0, 0.0, 2.0))
+    output_proxy = (
+        min(2.0, s.dps_dealt_ema / 80.0)
+        if info_fresh
+        else min(2.0, own_ts.team_inf_xp_rate_60s / 120.0)
+    )
     feats.extend(
         [
-            min(2.0, s.dps_dealt_ema / 80.0),
-            min(2.0, s.dps_taken_ema / 80.0),
-            float(np.clip(trade_ratio, -1.0, 1.0)),
-            min(2.0, own_ts.team_hp_loss_ema / 120.0),
+            min(2.0, s.dps_taken_ema_5s / 80.0),
+            min(2.0, s.dps_taken_ema_25s / 80.0),
+            min(2.0, s.dps_taken_ema_90s / 80.0),
+            burst_spike,
+            min(2.0, own_ts.team_hp_loss_ema_15s / 120.0),
+            min(2.0, own_ts.team_hp_loss_ema_60s / 120.0),
+            min(2.0, own_ts.team_ally_deaths_60s_ema / 2.0),
+            min(2.0, s.ammo_spent_ema_15s / 6.0),
+            output_proxy,
         ]
     )
 
-    # 3. Official 0x0208 Team Shared Economy, Tech Core Natural Income & Base Logistics Lambda (10)
+    # 3. Official 0x0208 Team Shared Economy, Free Supply Ammo Bank, Tech Core Income & Logistics Lambda (11)
     bb_cost = eng.buyback_cost_for(s)
     allies_low_ammo = sum(
         1
@@ -153,6 +166,7 @@ def build_sentry_obs(eng: RMUC2027Engine, team: str, steps_since_target_change: 
             min(1.5, own_ts.tech_core_income_per_10s / 120.0),
             min(1.0, own_ts.fortress_reserve_ammo / 500.0),
             eng.base_logistics_lambda(team),
+            min(1.5, s.sentry_free_ammo_bank / 300.0),
         ]
     )
 
@@ -319,25 +333,25 @@ class SentryTacticsEnv(gym.Env):
         else:
             self.action_space = spaces.Discrete(self.num_nodes)
 
-        # Actor POMDP observation layout (189 dims — strictly legal RMUC 2027 V1.0.0!):
+        # Actor POMDP observation layout (195 dims — 100% real-robot legal RMUC 2027 V1.0.0!):
         #   24 global referee, public 0x0101 & Info-Wave-gated enemy macro
         # + 9  radar freshness, Sec 5.7.4 Info/Jam Waves, double-vuln, darts & Info-Wave enemy gold
-        # + 4  legal rolling 15s combat trade efficiency EMA (auto-aim disadvantage inference!)
-        # + 10 0x0208 team gold economy, Tech Core natural income, fortress reserve ammo, logistics lambda
+        # + 9  100% legal multi-time-scale damage/attrition telemetry (5s/25s/90s own dmg + spike + team 0x0003 + ammo + XP rate)
+        # + 11 0x0208 team gold economy, Tech Core natural income, fortress reserve ammo, logistics lambda, free ammo bank
         # + 12 territory states (4 official territories: 2 Outpost + 2 Base x 3)
         # + 28 own sentry state (weakened, finite ammo/500, stance CD/decay, 3x 15s enhanced budgets, OOC, fortress, 4x respawn)
         # + 4  Infantry levels (own 2 unconditional + enemy 2 strictly Info-Wave gated)
         # + 30 friendly teammates (3 x 10, from Referee 0x020B + 0x0003)
         # + 68 enemy POMDP beliefs (4 x 17: pos, vel, base dist/closing speed, conf, age, LOS/radar/has_hp_info, HP, caps)
-        # = 189 float32 features
-        self.obs_dim = 24 + 9 + 4 + 10 + 12 + 28 + 4 + 30 + 68
+        # = 195 float32 features
+        self.obs_dim = 24 + 9 + 9 + 11 + 12 + 28 + 4 + 30 + 68
         self.observation_space = spaces.Box(
             low=-2.5, high=2.5, shape=(self.obs_dim,), dtype=np.float32
         )
 
         self._play_names = list(self.engine.playbooks_cfg["plays"].keys())
-        # Privileged Critic extras (52 + 2*(N_plays+1)): true enemy pos/HP/alive/level/faults + true team hit rates + radar/TC ground truth
-        self.priv_dim = 52 + 2 * (len(self._play_names) + 1)
+        # Privileged Critic extras (53 + 2*(N_plays+1)): true enemy pos/HP/alive/level/faults + true team hit rates + radar ghost/dropout
+        self.priv_dim = 53 + 2 * (len(self._play_names) + 1)
         self.critic_dim = self.obs_dim + self.priv_dim
 
         self.forbidden_node_indices: set[int] = set()
@@ -622,6 +636,7 @@ class SentryTacticsEnv(gym.Env):
                 1.0 if opp_ts.radar_dropout_timer_s > 0.0 else 0.0,
                 own_faults / 3.0,
                 opp_faults / 3.0,
+                1.0 if own_ts.radar_ghost_active_timer_s > 0.0 else 0.0,
             ]
         )
         for team_key in (self.enemy_team, self.agent_team):

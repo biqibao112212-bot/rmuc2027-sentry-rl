@@ -608,14 +608,15 @@ def test_v71_strict_info_wave_zero_leakage():
     eng.reset(seed=2027, scenario=sc_none)
     eng.step()
     obs_before = build_sentry_obs(eng, "red", 0).copy()
-    assert obs_before.shape == (189,)
+    assert obs_before.shape == (195,)
     assert eng.is_info_wave_fresh("red") is False
     for b in eng.enemy_beliefs_by_team["red"].values():
         assert b.has_hp_info is False
         assert b.est_hp_frac == 0.0
         assert b.est_level == 0
 
-    # Mutate ALL hidden enemy internals: robot HP, infantry levels, sentry weakened, base HP, outpost HP, tech core, gold!
+    # Mutate ALL hidden enemy internals AND Sentry's own dps_dealt_ema (must NOT leak without Info Wave!)
+    eng.robots["red_sentry"].dps_dealt_ema = 95.0
     eng.robots["blue_infantry_1"].hp = 12.0
     eng.robots["blue_infantry_1"].level = 9
     eng.robots["blue_infantry_2"].level = 8
@@ -759,5 +760,65 @@ def test_v71_midmatch_robot_faults_and_tech_core_damage():
     bs.fault_timer_s = 60.0
     mult_loc_off = eng._defense_multiplier(bs)
     assert mult_loc_off > mult_ok + 0.15
+
+
+def test_v72_free_sentry_ammo_power_slope_and_counter_playbooks():
+    """Verify official 300+100/min free Sentry Supply ammo, 50W vs 150W/200W uphill climb physics, & 70% procedural playbooks."""
+    eng = RMUC2027Engine(
+        ROOT / "configs" / "rules_rmuc2027.yaml",
+        ROOT / "configs" / "map_rmuc2027.yaml",
+        ROOT / "configs" / "playbooks.yaml",
+    )
+    sc = ScenarioConfig(start_mode="full_match", disable_random_faults=True)
+    eng.reset(seed=2027, scenario=sc)
+    rs = eng.robots["red_sentry"]
+
+    # 1. Official Table 3-6 & Sec 5.4.2 (p.78): 300 initial free ammo + 100/min claimable free at OWN_SUPPLY!
+    assert math.isclose(rs.ammo, 300.0)
+    assert math.isclose(rs.sentry_free_ammo_bank, 0.0)
+    eng.set_match_time(125.0)
+    eng._tick_faults_and_waves(1.0)
+    assert math.isclose(rs.sentry_free_ammo_bank, 200.0)  # 2 minutes elapsed -> +200 accumulated!
+    rs.ammo = 150.0
+    gold_before = eng.teams["red"].gold
+    sup = eng.graph.nodes[eng.graph.resolve_anchor("red", "OWN_SUPPLY")]
+    rs.x, rs.y, rs.z = sup.x, sup.y, sup.z
+    rs.current_node_idx = sup.idx
+    rs.target_node_idx = sup.idx
+    eng._tick_robot_lifecycle_and_move(rs, 1.0)
+    assert math.isclose(rs.ammo, 350.0)  # +200 free ammo claimed!
+    assert math.isclose(rs.sentry_free_ammo_bank, 0.0)
+    assert math.isclose(eng.teams["red"].gold, gold_before)  # 0 gold spent!
+
+    # 2. Official Table 5-28: 50W attack/defense is much slower uphill than 150W mobile & 200W enh_mobile!
+    # Pick an uphill edge (z increases > 0.15m), e.g., R_CENTRAL_RAMP -> R_CENTRAL_BUFF
+    u_n = eng.graph.node_by_id["R_CENTRAL_RAMP"]
+    v_n = eng.graph.node_by_id["R_CENTRAL_BUFF"]
+    assert v_n.z > u_n.z + 0.15
+    times = {}
+    for st_name in ("attack", "mobile", "enh_mobile"):
+        rs.stance = st_name
+        rs.stance_switch_cd_s = 0.0
+        rs.x, rs.y, rs.z = u_n.x, u_n.y, u_n.z
+        rs.current_node_idx = u_n.idx
+        rs.target_node_idx = v_n.idx
+        rs.edge_u_idx = None
+        rs.edge_v_idx = None
+        rs.is_moving = False
+        eng._tick_robot_lifecycle_and_move(rs, 0.05)
+        times[st_name] = rs.edge_travel_time_s
+    assert times["enh_mobile"] < times["mobile"] < times["attack"] * 0.45
+
+    # 3. Director uses 70% procedural diversity including new 2027 tunnel_pincer / vantage_overwatch / base_race_cheese / xp_turtle_scale
+    assert eng.directors["red"].procedural_prob >= 0.65
+    seen_styles = set()
+    for _ in range(120):
+        pname, _ = eng.directors["red"]._synthesize_procedural_play(rune_window="small")
+        seen_styles.add(pname.rsplit("_", 1)[0])
+    assert "proc_tunnel_pincer" in seen_styles
+    assert "proc_vantage_overwatch" in seen_styles
+    assert "proc_base_race_cheese" in seen_styles
+    assert "proc_xp_turtle_scale" in seen_styles
+
 
 

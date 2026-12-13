@@ -49,6 +49,66 @@ presets:
     eval_episodes: 20
     save_dir: "checkpoints/stage1_fast"
 
+  # v7.3: 56-Node High-Density Tactical Arena (Dual Spawn-Camp, 4-Angle Outpost, Pillar-Peek, Cover Flanks) + 100% Legal + Aux Heads + Counter-AI (4.5M steps)
+  v7_3_rmuc2027_56nodes:
+    total_steps: 4500000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.020
+    ent_coef_end: 0.0025
+    lr_start: 3.5e-4
+    lr_end: 2.5e-5
+    hidden_dim: 192
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 20
+    self_play_start_step: 750000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.65
+    self_play_save_interval_steps: 250000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v7_3_rmuc2027_56nodes"
+
+  # v7.2: 100% Real-Robot Legal Multi-Scale Telemetry + Training-Only Aux Heads + 50W/150W/200W Power Physics + 70% Procedural Counter-Sentry AI (4.0M steps)
+  v7_2_rmuc2027_legal_aux_counter:
+    total_steps: 4000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.018
+    ent_coef_end: 0.002
+    lr_start: 3.5e-4
+    lr_end: 2.5e-5
+    hidden_dim: 192
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 20
+    self_play_start_step: 700000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.65
+    self_play_save_interval_steps: 250000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v7_2_rmuc2027_legal_aux_counter"
+
   # v7.1: Strict RMUC 2027 Info-Wave Permission Boundary + Team Auto-Aim Hit-Rate (24-72%) + Radar/Robot/TechCore Faults + PFSP (4.0M steps)
   v7_1_rmuc2027_strict_info_faults:
     total_steps: 4000000
