@@ -28,6 +28,14 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from sentry_sim.engine import ScenarioConfig
 from sentry_sim.gym_env import ECON_CMDS, FIRE_INTENTS, STANCES, SentryTacticsEnv
+from sentry_sim.infantry_env import (
+    INFANTRY_SLOTS,
+    build_infantry_node_feats,
+    build_infantry_obs,
+    classify_macro_directive,
+    get_infantry_action_mask,
+    get_infantry_econ_mask,
+)
 from sentry_sim.rl.network import RecurrentMaskedActorCritic
 from sentry_sim.rl.self_play import HistoricalSentryOpponent
 
@@ -85,6 +93,7 @@ def record_match_data(
     seed: int,
     device_str: str,
     deterministic: bool,
+    infantry_checkpoint: Optional[Path] = None,
 ) -> Dict[str, Any]:
     device = torch.device(device_str)
     env = SentryTacticsEnv(
@@ -105,11 +114,25 @@ def record_match_data(
         model.eval()
         h_a, h_c = model.init_hidden(1, device)
 
+    inf_model: Optional[RecurrentMaskedActorCritic] = None
+    inf_h = None
+    inf_last_node = [-1, -1]
+    inf_steps_since = [0, 0]
+    if infantry_checkpoint is not None:
+        ickpt = torch.load(infantry_checkpoint, map_location=device, weights_only=False)
+        inf_model = RecurrentMaskedActorCritic(**ickpt["arch"]).to(device)
+        inf_model.load_state_dict(ickpt["model_state_dict"])
+        inf_model.eval()
+        inf_h, _ = inf_model.init_hidden(2, device)
+
     if enemy_checkpoint is not None:
         opp = HistoricalSentryOpponent(enemy_checkpoint, enemy_team="blue", device=device_str)
         env.set_enemy_sentry_policy(opp)
 
     sc = _build_scenario(scenario_preset)
+    if infantry_checkpoint is not None:
+        sc.red_infantry_configs = ("tunnel", "leg")
+        sc.blue_infantry_configs = ("tunnel", "leg")
     obs, info = env.reset(seed=seed, options={"scenario": sc, "force_full_match": True})
     eng = env.engine
     if scenario_preset == "fault_3v4":
@@ -264,7 +287,41 @@ def record_match_data(
 
     done = False
     while not done:
-        rl_debug: Dict[str, Any] = {"mode": "rule", "top3": [], "aux": None}
+        inf_overrides: Dict[str, Any] = {}
+        inf_advisories: List[Dict[str, Any]] = []
+        if inf_model is not None:
+            i_obs_l, i_nm_l, i_em_l, i_nf_l = [], [], [], []
+            for idx, slot in enumerate(INFANTRY_SLOTS):
+                o_i = build_infantry_obs(eng, "red", slot, inf_steps_since[idx])
+                nm_i = get_infantry_action_mask(eng, "red", slot)
+                em_i = get_infantry_econ_mask(eng, "red", slot)
+                nf_i = build_infantry_node_feats(eng, "red", slot, nm_i)
+                i_obs_l.append(o_i); i_nm_l.append(nm_i); i_em_l.append(em_i); i_nf_l.append(nf_i)
+            with torch.no_grad():
+                inl, _, iil, iel, inf_h = inf_model.forward_actor_step(
+                    torch.as_tensor(np.stack(i_obs_l), dtype=torch.float32, device=device),
+                    inf_h,
+                    node_feats=torch.as_tensor(np.stack(i_nf_l), dtype=torch.float32, device=device),
+                )
+                imn = inf_model._mask_logits(inl, torch.as_tensor(np.stack(i_nm_l), dtype=torch.bool, device=device))
+                ime = inf_model._mask_logits(iel, torch.as_tensor(np.stack(i_em_l), dtype=torch.bool, device=device))
+                iprobs = torch.softmax(imn, dim=-1).cpu().numpy()
+                for idx, slot in enumerate(INFANTRY_SLOTS):
+                    na_i = int(np.argmax(iprobs[idx])) if deterministic else int(torch.distributions.Categorical(logits=imn[idx]).sample().item())
+                    ia_i = int(torch.argmax(iil[idx]).item()) if deterministic else int(torch.distributions.Categorical(logits=iil[idx]).sample().item())
+                    ea_i = int(torch.argmax(ime[idx]).item()) if deterministic else int(torch.distributions.Categorical(logits=ime[idx]).sample().item())
+                    if na_i == inf_last_node[idx]:
+                        inf_steps_since[idx] += 1
+                    else:
+                        inf_steps_since[idx] = 0
+                        inf_last_node[idx] = na_i
+                    inf_overrides[f"red_{slot}"] = (na_i, None, FIRE_INTENTS[ia_i], ea_i)
+                    top2 = np.sort(iprobs[idx])[-2:]
+                    inf_advisories.append(
+                        classify_macro_directive(eng, "red", slot, na_i, FIRE_INTENTS[ia_i], ea_i, float(top2[-1]), float(top2[0]))
+                    )
+
+        rl_debug: Dict[str, Any] = {"mode": "rule", "top3": [], "aux": None, "inf_adv": inf_advisories}
         if model is not None:
             obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
             cs_t = torch.as_tensor(info["critic_state"], dtype=torch.float32, device=device).unsqueeze(0)
@@ -308,12 +365,30 @@ def record_match_data(
                 "econ": ECON_CMDS[e_act],
                 "top3": [[int(i), g.nodes[int(i)].id, round(float(n_probs[int(i)]), 3)] for i in top3_idx],
                 "aux": [round(x, 3) for x in aux_vals],
+                "inf_adv": inf_advisories,
             }
-            action = np.array([n_act, s_act, i_act, e_act], dtype=np.int64)
-            obs, _, done, _, info = env.step(action)
+            if inf_overrides:
+                enemy_s_act = env._enemy_sentry_override_fn(eng) if env._enemy_sentry_override_fn is not None else None
+                enemy_s_tuple = (
+                    (int(enemy_s_act[0]), STANCES[int(enemy_s_act[1])], FIRE_INTENTS[int(enemy_s_act[2])], int(enemy_s_act[3]))
+                    if enemy_s_act is not None
+                    else None
+                )
+                done, _ = eng.step(
+                    sentry_target_node_idx=n_act,
+                    sentry_stance=STANCES[s_act],
+                    sentry_fire_intent=FIRE_INTENTS[i_act],
+                    sentry_econ_cmd=e_act,
+                    enemy_sentry_action=enemy_s_tuple,
+                    robot_overrides=inf_overrides,
+                )
+                obs = env._build_obs()
+                info = env._build_info({}, obs)
+            else:
+                action = np.array([n_act, s_act, i_act, e_act], dtype=np.int64)
+                obs, _, done, _, info = env.step(action)
         else:
-            # Rule baseline match
-            done, _ = eng.step(use_director_for_agent_sentry=True)
+            done, _ = eng.step(use_director_for_agent_sentry=True, robot_overrides=inf_overrides or None)
             obs = env._build_obs()
             info = env._build_info({}, obs)
         capture_frame(rl_debug, list(eng.step_events))
@@ -760,6 +835,7 @@ requestAnimationFrame(loop);
 def main() -> None:
     p = argparse.ArgumentParser(description="Export interactive HTML/Canvas 2D tactical match replay.")
     p.add_argument("--checkpoint", type=str, default=None, help="Red Sentry RL checkpoint (.pt); omit for rule baseline.")
+    p.add_argument("--infantry-checkpoint", type=str, default=None, help="Optional Red 2-Infantry Coop RL checkpoint (.pt).")
     p.add_argument("--enemy-checkpoint", type=str, default=None, help="Optional Blue Sentry RL checkpoint (.pt) for self-play.")
     p.add_argument(
         "--scenario",
@@ -774,6 +850,7 @@ def main() -> None:
     args = p.parse_args()
 
     ckpt = Path(args.checkpoint) if args.checkpoint else None
+    ickpt = Path(args.infantry_checkpoint) if args.infantry_checkpoint else None
     eckpt = Path(args.enemy_checkpoint) if args.enemy_checkpoint else None
     data = record_match_data(
         checkpoint=ckpt,
@@ -782,6 +859,7 @@ def main() -> None:
         seed=args.seed,
         device_str=args.device,
         deterministic=not args.stochastic,
+        infantry_checkpoint=ickpt,
     )
     html = HTML_TEMPLATE.replace("__REPLAY_JSON__", json.dumps(data, separators=(",", ":")))
     out_path = Path(args.out)

@@ -975,6 +975,7 @@ class RMUC2027Engine:
         sentry_econ_cmd: int = 0,
         use_director_for_agent_sentry: bool = False,
         enemy_sentry_action: Optional[Tuple[int, str, str, int]] = None,
+        robot_overrides: Optional[Dict[str, Tuple[int, Optional[str], str, int]]] = None,
     ) -> Tuple[bool, Dict[str, float]]:
         """Advance simulation by one decision step (decision_dt_s)."""
         if self.done:
@@ -1036,6 +1037,29 @@ class RMUC2027Engine:
             if e_intent in ("combat", "siege", "interact"):
                 enemy_sentry.fire_intent = e_intent
 
+        override_slots_by_team: Dict[str, set[str]] = {"red": set(), "blue": set()}
+        self._manual_econ_robot_ids: set[str] = {f"{self.agent_team}_sentry"}
+        if enemy_sentry_action is not None:
+            self._manual_econ_robot_ids.add(f"{self.enemy_team}_sentry")
+        if robot_overrides:
+            for rid, (o_node, o_stance, o_intent, o_econ) in robot_overrides.items():
+                if rid not in self.robots:
+                    continue
+                r_obj = self.robots[rid]
+                override_slots_by_team[r_obj.team].add(r_obj.slot)
+                self._manual_econ_robot_ids.add(rid)
+                if o_econ == 1:
+                    self.execute_buyback(r_obj)
+                elif o_econ == 2:
+                    self.execute_remote_heal(r_obj)
+                r_obj.target_node_idx = int(o_node)
+                if r_obj.robot_class == "sentry" and o_stance is not None:
+                    self.apply_sentry_stance(r_obj, o_stance)
+                elif o_stance is not None:
+                    r_obj.stance = o_stance
+                if o_intent in ("combat", "siege", "interact"):
+                    r_obj.fire_intent = o_intent
+
         prev_ctrl_diff = (
             self.teams[self.agent_team].control_degree - self.teams[self.enemy_team].control_degree
         )
@@ -1060,7 +1084,7 @@ class RMUC2027Engine:
                 rw_type,
                 under_threat,
             )
-            skip = set()
+            skip = set(override_slots_by_team[team])
             if team == self.agent_team and not use_director_for_agent_sentry:
                 skip.add("sentry")
             if team == self.enemy_team and enemy_sentry_action is not None:
@@ -1275,8 +1299,9 @@ class RMUC2027Engine:
                         ts.gold_earned_total += net
 
         # Prudent non-RL bot buyback: skip if 4x accelerated free respawn applies, protect infantry 17mm reserve!
+        manual_ids = getattr(self, "_manual_econ_robot_ids", {f"{self.agent_team}_sentry"})
         for r in self.robots.values():
-            if r.robot_id == f"{self.agent_team}_sentry":
+            if r.robot_id in manual_ids:
                 continue
             if not r.alive and self.can_buyback(r) and not self.is_respawn_accelerated(r) and r.respawn_timer_s <= 120.0:
                 ts = self.teams[r.team]
@@ -1590,7 +1615,7 @@ class RMUC2027Engine:
                         uphill_factor = 1.0
                         u_n = self.graph.nodes[edge.u_idx]
                         v_n = self.graph.nodes[edge.v_idx]
-                        if r.robot_class == "sentry" and not r.weakened and (v_n.z > u_n.z + 0.15):
+                        if r.robot_class == "sentry" and not r.weakened and (v_n.z > u_n.z + 0.12):
                             st_cfg = self.rules["sentry_stances"].get(r.stance, self.rules["sentry_stances"]["mobile"])
                             uphill_factor = float(st_cfg.get("uphill_mult", 1.0))
                         replan_pen = self.nav_lag_s if switched_cmd else 0.0

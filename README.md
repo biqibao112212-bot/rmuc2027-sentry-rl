@@ -1,6 +1,6 @@
 # RMUC 2027 Sentry RL Tactical Decision System (`sentry-rl-decision`)
 
-面向 **RoboMaster RMUC 2027 官方 V1.0.0（2026.10.15）** 赛制的轻量化 2D 战术级多智能体强化学习仿真环境、自博弈训练框架与预训练决策模型（最新：**v8.0 精确物理地形 + 混合残差节点指针网络 + 17mm 热量池**）。
+面向 **RoboMaster RMUC 2027 官方 V1.0.0（2026.10.15）** 赛制的轻量化 2D 战术级多智能体强化学习仿真环境、自博弈训练框架与预训练决策模型（含 **v8.0 哨兵决策模型** + **v8.1 冻结哨兵·双步兵协同 MAPPO 与人类操作手宏观参谋**，56 节点坐标已与 Godot 3D 精确建模逐毫米对齐）。
 
 采用 **「赛前硬性任务队列（Mission Queue）→ 无缝移交纯胜负导向 RL 自主接管」** 的双粒度架构：赛前可通过 YAML 灵活指定开局战术指令（如开小符、推前哨站、偷堡垒、金币保底/前期禁过半场），执行完毕或满足中断条件后无缝交由神经网络自主接管全局决策，无需重新训练。
 
@@ -23,17 +23,25 @@ sentry-rl-decision/
 │   ├── engine.py                     # 5Hz 物理战斗/热量/经济/经验/故障/窄口堵车/刹车转向延迟/50W-200W功率爬坡内核（1Hz 战术宏步 + 残局课程）
 │   ├── playbooks.py                  # 队友响应哨兵协同 + 70% 程序化多风格战术与动态反哨兵 AI（严格遵守 R57 禁区）
 │   ├── gym_env.py                    # 201D 100% 合法 POMDP 观测 + 56×24D 节点语义特征 + 272D 非对称 Critic + 4-Head 动作空间
+│   ├── infantry_env.py               # v8.1 冻结 v8.0 哨兵 + 双步兵协同 CTDE 环境（229D 合法观测含 0x0301 哨兵意图 + 操作手宏观参谋）
 │   ├── mission.py                    # 赛前硬指令状态机（含 GRU 隐状态热启动平滑移交）
 │   ├── visualizer.py                 # 官方 V1.0.0 精确建筑/三层标高/56 节点 2D 拓扑图与 8 场景诊断图渲染器
 │   └── rl/
 │       ├── network.py                # 混合残差节点指针头（Base MLP + Cross-Attention Pointer）+ 4-Head GRU Actor-Critic + Deploy Actor (ONNX 剥离零开销)
 │       ├── vec_env.py                # 16 进程 spawn 并行向量环境（含 PFSP 优先历史对手采样热更新）
 │       ├── self_play.py              # 蓝方中心对称 Ego 镜像映射 + 历史 RL 哨兵对手推理封装（共享严格信息波 POMDP 与 R57 掩码）
-│       └── ppo.py                    # CleanRL 风格截断 BPTT Recurrent Masked PPO + 辅助监督损失 + PFSP 自博弈训练器
-├── scripts/                          # 一键训练、画图、多模式评测、8 场景诊断、ONNX 导出与单文件 HTML 整局复盘播放器
-├── tests/                            # 23 项完整单元测试（官方规则 / 严格封闭中央高地 / 17mm 热量 / 零信息越权 / R57 禁区 / ONNX 对齐 / 真自博弈）
+│       ├── ppo.py                    # CleanRL 风格截断 BPTT Recurrent Masked PPO + 辅助监督损失 + PFSP 自博弈训练器
+│       └── infantry_ppo.py           # v8.1 参数共享双步兵 MAPPO + PFSP 自博弈训练器（12 进程 × 2 步兵 = 24 并发流）
+├── scripts/                          # 一键训练（哨兵 / 步兵）、画图、多模式评测、8 场景诊断、ONNX 导出与单文件 HTML 整局复盘播放器
+├── tests/                            # 24 项完整单元测试（官方规则 / 严格封闭中央高地 / 17mm 热量 / 零信息越权 / R57 禁区 / 双步兵协同 & ONNX 对齐）
 ├── pretrained/                       # 已训练好的代表模型权重（PyTorch + 部署用 ONNX + 接口规范）与训练日志
-│   ├── v8_0_rmuc2027_pointer_heat/   # ★ 最新交付推荐（5.0M 步精确物理 56 节点地图 + 混合指针网络 + 17mm 热量 + 残局绝杀课程）
+│   ├── v8_1_infantry_coop/           # ★ 最新步兵协同模型（冻结 v8.0 哨兵 + 3.0M 步双步兵 MAPPO + 人类操作手参谋）
+│   │   ├── latest_3m.pt              # ★ 推荐步兵最优权重（3.00M 步：对称哨兵下团队胜率 50%→66.7%、+608.2 CtrlDiff、步兵 K/D 15.2:6.6）
+│   │   ├── best.pt                   # 2.46M 步训练期峰值快照（60.0% / +336.9）
+│   │   ├── infantry_actor_v8_1_coop.onnx # 1.58 MB 纯 Actor ONNX（opset 17，229D+56×24D 输入 → 56 节点，兼容狗洞/轮腿/全能/常规步兵）
+│   │   ├── model_card.json           # 步兵 ONNX 接口规范 + Godot 3D 毫米对齐 56 节点坐标表
+│   │   └── train_metrics.jsonl       # 完整 3.0M 步训练曲线原始指标
+│   ├── v8_0_rmuc2027_pointer_heat/   # ★ 最新哨兵交付推荐（5.0M 步精确物理 56 节点地图 + 混合指针网络 + 17mm 热量 + 残局绝杀课程）
 │   │   ├── best.pt                   # ★ 推荐最优权重（4.76M 步：指针头解锁 36/52 节点 & 柱子卡视角 12.9%；自瞄分离度 +0.387；R57 0 违规）
 │   │   ├── latest_5m.pt              # 5.0M 步终点快照（12.1:3.1 K/D，开局偷堡垒模式 65.0% / +195.4 CtrlDiff）
 │   │   ├── sentry_actor_v8_0_rmuc2027_pointer_heat.onnx # 1.55 MB 纯 Actor ONNX（opset 17，201D+56×24D 输入 → 56 节点 4-Head，比特级对齐）
@@ -139,6 +147,24 @@ sentry-rl-decision/
 | **Output** | `econ_logits` | `[1, 3]` | `float32` | `0:hold, 1:buyback, 2:remote_heal` |
 | **Output** | `h_out` | `[1, 1, 192]` | `float32` | 下一步 GRU 循环隐状态 |
 
+### 4. v8.1 冻结哨兵 · 双步兵协同 MAPPO 与人类操作手参谋（推荐权重：`pretrained/v8_1_infantry_coop/latest_3m.pt`）
+
+在将 **56 节点地标、隧道顶梁与挡墙与 Godot 3D 精确建模（`rmuc2027-arena-sim` 第 4 章尺寸）毫米级对齐** 并移除 4 面历史幽灵堡垒墙后，冻结双方哨兵为 **`v8.0 best.pt`**，采用**参数共享 CTDE MAPPO（1 套权重同时兼容狗洞 / 轮腿 / 全能 / 常规步兵）**训练红方双步兵（300 万步，8 代 PFSP 步兵自博弈池，内置 `8%` 人类操作手偏离噪声）：
+
+| 严控变量 A/B 对比（红蓝哨兵均冻结为 `v8.0 best.pt`，1 狗洞 + 1 轮腿阵容） | 局数 | 胜率 | 控制度差 | **步兵总 K / D** | **我方哨兵 K / D** | 特殊地形跨越 / 局 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **对称基线：规则双步兵 + v8.0 哨兵 vs 规则双步兵 + v8.0 哨兵** | `30` | `50.0%` | `+33.7` | `4.9 / 9.0` | — | — |
+| **RL 双步兵 (`best.pt`, 2.46M) + v8.0 哨兵** | `30` | `60.0%` | `+336.9` | `10.7 / 8.4` | `6.7 / 4.5` | 狗洞 `14.6` / 轮腿 `19.1` |
+| **★ RL 双步兵 (`latest_3m.pt`, 3.00M) + v8.0 哨兵** | `30` | **`66.7%` (+16.7%)** | **`+608.2`** | **`15.2 / 6.6` (4.2× 提升)** | **`7.7 / 3.8`** | **狗洞 `20.4` / 轮腿 `37.7`** |
+| **步兵自博弈进化（`3.00M` vs `1.51M` 早期池）** | `25` | **`72.0%`** | **`+653.1`** | `12.4 / 8.1` | **`9.1 / 3.0`** | — |
+
+- **构型自发分工 + 0 违规 + 静音操作手参谋**：
+  - 同一套权重自动按构型分化：轮腿步兵活跃点位达 **`31/52`**、局均跨越台阶/隧道 **`37.7` 次**并主动上 800mm 制高点（`VANTAGE_OVERWATCH`）；狗洞步兵活跃 **`27/52`**、高频钻 `[3]/[5]/[6]` 隧道侧翼拆前哨；**R57 禁区违规 `0` 次**；
+  - 配套 **`classify_macro_directive`**（[infantry_env.py](src/sentry_sim/infantry_env.py)）将步兵输出转为面向人类操作手/雷达手的极简宏观提醒，**默认静默告警率仅 `5.9%`**（94% 时间闭嘴不干扰微操，仅在高紧迫度时机触发提示）；
+  - 纯 Actor 部署 ONNX：[infantry_actor_v8_1_coop.onnx](pretrained/v8_1_infantry_coop/infantry_actor_v8_1_coop.onnx)（`1.58 MB`，opset 17，误差 `0.00e+00`，输入 `obs[1,229] + node_feats[1,56,24]`，规范见 [model_card.json](pretrained/v8_1_infantry_coop/model_card.json)）。
+
+![v8.1 Infantry Coop Training Curve](docs/images/v8_1_infantry_coop_training_curve.png)
+
 ---
 
 ## 快速开始
@@ -155,7 +181,7 @@ pip install torch numpy pyyaml gymnasium matplotlib pytest onnx
 ### 2. 运行测试与地图检查
 
 ```bash
-# 运行全部 23 项单元测试与 RMUC 2027 V1.0.0 精确地形 / 17mm 热量 / 零信息越权 / R57 禁区 / ONNX 对齐测试
+# 运行全部 24 项单元测试与 RMUC 2027 V1.0.0 精确地形 / 17mm 热量 / 零信息越权 / R57 禁区 / 双步兵协同 & ONNX 对齐测试
 pytest -v
 
 # 生成 56 节点官方 V1.0.0 精确物理地形拓扑图与多构型最短路对比
@@ -167,6 +193,9 @@ python scripts/inspect_arena.py
 ```bash
 # 使用最新 v8.0 预训练模型导出单文件浏览器交互式整局 2D 复盘录像
 python scripts/export_replay_html.py --checkpoint pretrained/v8_0_rmuc2027_pointer_heat/best.pt --scenario normal --out artifacts/replay_v80.html
+
+# 导出“冻结 v8.0 哨兵 + v8.1 双步兵协同 RL”整局 2D 交互式复盘（含操作手宏观参谋提示）
+python scripts/export_replay_html.py --checkpoint pretrained/v8_0_rmuc2027_pointer_heat/best.pt --infantry-checkpoint pretrained/v8_1_infantry_coop/latest_3m.pt --enemy-checkpoint pretrained/v8_0_rmuc2027_pointer_heat/best.pt --out artifacts/replay_v81_coop.html
 
 # 导出 RL vs RL 镜像自博弈整局复盘 / 无雷达盲打复盘
 python scripts/export_replay_html.py --checkpoint pretrained/v8_0_rmuc2027_pointer_heat/best.pt --enemy-checkpoint pretrained/v8_0_rmuc2027_pointer_heat/best.pt --out artifacts/replay_v80_selfplay.html
@@ -183,6 +212,9 @@ python scripts/export_onnx.py --checkpoint pretrained/v8_0_rmuc2027_pointer_heat
 ```bash
 # 500 万步 16 进程 + GPU PFSP 真自博弈训练（精确 56 节点物理地形 + 混合指针头 + 17mm 热量 + 残局课程）
 python scripts/train_ppo.py --preset v8_0_rmuc2027_pointer_heat --num-envs 16 --device auto
+
+# 冻结 v8.0 哨兵，从零训练 300 万步双步兵协同 MAPPO（12 进程 × 2 步兵 + PFSP 自博弈）
+python scripts/train_infantry_ppo.py --total-steps 3000000 --num-envs 12 --device auto
 
 # 绘制训练曲线
 python scripts/plot_training.py --metrics checkpoints/v8_0_rmuc2027_pointer_heat/train_metrics.jsonl --out artifacts/training_curve_v80.png

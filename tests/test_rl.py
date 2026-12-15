@@ -267,3 +267,78 @@ def test_v80_pointer_head_deploy_parity_onnx_and_mirrored_self_play(tmp_path):
     assert opp._last_ego_node >= 0
 
 
+def test_v81_frozen_sentry_infantry_coop_env_and_onnx(tmp_path):
+    """Verify Frozen-v8.0-Sentry 2-Infantry Coop Env, R57/chassis masks, Advisor output & ONNX export."""
+    import onnx
+    from sentry_sim.infantry_env import InfantryCoopEnv, classify_macro_directive
+
+    env = InfantryCoopEnv(
+        configs_dir=ROOT / "configs",
+        frozen_sentry_ckpt=ROOT / "pretrained" / "v8_0_rmuc2027_pointer_heat" / "best.pt",
+        blue_sentry_rl_prob=1.0,
+        human_noise_prob=0.0,
+        force_full_match=True,
+        seed=2027,
+    )
+    obs, info = env.reset(seed=2027)
+    assert obs.shape == (2, env.obs_dim)
+    assert info["node_feats"].shape == (2, 56, 24)
+    assert info["action_mask"].shape == (2, 56)
+
+    # R57 forbidden zones strictly masked for BOTH infantry
+    g = env.engine.graph
+    for forbid_id in ("B_SUPPLY", "B_ASSEMBLY"):
+        idx = g.node_by_id[forbid_id].idx
+        assert not info["action_mask"][0, idx]
+        assert not info["action_mask"][1, idx]
+
+    ac = RecurrentMaskedActorCritic(
+        obs_dim=env.obs_dim,
+        critic_dim=env.critic_dim,
+        num_nodes=env.num_nodes,
+        num_stances=env.num_stances,
+        num_intents=env.num_intents,
+        num_econ=env.num_econ,
+        hidden_dim=64,
+        include_stance=True,
+        node_feat_dim=env.node_feat_dim,
+    )
+    h_a, _ = ac.init_hidden(2, torch.device("cpu"))
+    with torch.no_grad():
+        nl, sl, il, el, h_a = ac.forward_actor_step(
+            torch.as_tensor(obs, dtype=torch.float32),
+            h_a,
+            node_feats=torch.as_tensor(info["node_feats"], dtype=torch.float32),
+        )
+        mn = ac._mask_logits(nl, torch.as_tensor(info["action_mask"], dtype=torch.bool))
+        probs = torch.softmax(mn, dim=-1).numpy()
+        na = np.argmax(probs, axis=-1)
+        adv = classify_macro_directive(env.engine, "red", "infantry_1", int(na[0]), "combat", 0, float(probs[0, na[0]]), 0.05)
+        assert "code" in adv and "label" in adv and 0.0 <= adv["urgency"] <= 1.0
+
+    act = np.stack([na, np.zeros(2, dtype=np.int64), np.zeros(2, dtype=np.int64), np.zeros(2, dtype=np.int64)], axis=-1)
+    obs2, rews, done, info2 = env.step(act)
+    assert obs2.shape == (2, env.obs_dim)
+    assert rews.shape == (2,)
+
+    dep = SentryDeployActor(ac).eval()
+    onnx_p = tmp_path / "infantry_actor.onnx"
+    torch.onnx.export(
+        dep,
+        (
+            torch.zeros(1, env.obs_dim),
+            torch.ones(1, env.num_nodes),
+            torch.ones(1, env.num_econ),
+            torch.zeros(1, 1, 64),
+            torch.zeros(1, env.num_nodes, env.node_feat_dim),
+        ),
+        str(onnx_p),
+        input_names=["obs", "action_mask", "econ_mask", "h_in", "node_feats"],
+        output_names=["node_logits", "stance_logits", "intent_logits", "econ_logits", "h_out"],
+        opset_version=17,
+        dynamo=False,
+    )
+    onnx.checker.check_model(onnx.load(str(onnx_p)))
+
+
+

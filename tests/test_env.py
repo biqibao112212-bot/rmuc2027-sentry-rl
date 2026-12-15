@@ -805,10 +805,10 @@ def test_v72_free_sentry_ammo_power_slope_and_counter_playbooks():
     assert math.isclose(eng.teams["red"].gold, gold_before)  # 0 gold spent!
 
     # 2. Official Table 5-28: 50W attack/defense is much slower uphill than 150W mobile & 200W enh_mobile!
-    # Pick an uphill edge (z increases > 0.15m), e.g., R_CENTRAL_RAMP -> R_CENTRAL_BUFF
+    # Pick an uphill edge (z increases >= 0.15m), e.g., R_CENTRAL_RAMP (0.20) -> R_OUTPOST (0.35)
     u_n = eng.graph.node_by_id["R_CENTRAL_RAMP"]
-    v_n = eng.graph.node_by_id["R_CENTRAL_BUFF"]
-    assert v_n.z > u_n.z + 0.15
+    v_n = eng.graph.node_by_id["R_OUTPOST"]
+    assert v_n.z >= u_n.z + 0.14
     times = {}
     for st_name in ("attack", "mobile", "enh_mobile"):
         rs.stance = st_name
